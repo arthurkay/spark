@@ -14,7 +14,10 @@ class FileNode {
 
   factory FileNode.fromJson(Map<String, dynamic> json) {
     final type = (json['type'] ?? '').toString();
-    final path = (json['path'] ?? json['absolute'] ?? '').toString();
+    var path = (json['path'] ?? json['absolute'] ?? '').toString();
+    while (path.length > 1 && path.endsWith('/')) {
+      path = path.substring(0, path.length - 1);
+    }
     return FileNode(
       name: (json['name'] ?? path.split('/').last).toString(),
       path: path,
@@ -47,6 +50,36 @@ class FileContent {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Raw file bytes from `GET /api/fs/read/*`. Text when they decode as UTF-8
+  /// with no NUL bytes and the server didn't label them binary-only; otherwise
+  /// kept base64-encoded.
+  factory FileContent.fromBytes(Uint8List bytes, {String? mimeType}) {
+    final mime = mimeType?.split(';').first.trim();
+    final media =
+        mime != null &&
+        ((mime.startsWith('image/') && !mime.contains('svg')) ||
+            mime.startsWith('audio/') ||
+            mime == 'application/pdf');
+    if (!media && !bytes.contains(0)) {
+      try {
+        return FileContent(
+          content: utf8.decode(bytes),
+          type: 'text',
+          mimeType: mime,
+        );
+      } on FormatException {
+        // Not UTF-8: fall through to binary.
+      }
+    }
+    return FileContent(
+      content: base64Encode(bytes),
+      type: 'binary',
+      isBinary: true,
+      encoding: 'base64',
+      mimeType: mime,
+    );
   }
 
   factory FileContent.fromJson(Map<String, dynamic> json) {

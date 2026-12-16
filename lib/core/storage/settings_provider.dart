@@ -76,13 +76,16 @@ class CollapseToolWidgetsNotifier extends StateNotifier<bool> {
   }
 }
 
-final autoApprovePermissionsProvider =
-    StateNotifierProvider<AutoApprovePermissionsNotifier, bool>((ref) {
-      return AutoApprovePermissionsNotifier(ref);
+/// Sessions whose permission requests are approved without asking. Scoped
+/// per session on purpose: one switch for the whole server would approve
+/// requests from sessions running elsewhere, such as a desktop terminal.
+final autoApproveSessionsProvider =
+    StateNotifierProvider<AutoApproveSessionsNotifier, Set<String>>((ref) {
+      return AutoApproveSessionsNotifier(ref);
     });
 
-class AutoApprovePermissionsNotifier extends StateNotifier<bool> {
-  AutoApprovePermissionsNotifier(this.ref) : super(false) {
+class AutoApproveSessionsNotifier extends StateNotifier<Set<String>> {
+  AutoApproveSessionsNotifier(this.ref) : super(const {}) {
     _init();
   }
 
@@ -91,18 +94,18 @@ class AutoApprovePermissionsNotifier extends StateNotifier<bool> {
   Future<void> _init() async {
     final stored = await ref
         .read(settingsStoreProvider)
-        .loadAutoApprovePermissions();
-    if (mounted) state = stored;
+        .loadAutoApproveSessions();
+    if (mounted) state = {...state, ...stored};
   }
 
-  Future<void> toggle() async {
-    state = !state;
-    await ref.read(settingsStoreProvider).saveAutoApprovePermissions(state);
+  Future<void> set(String sessionId, bool enabled) async {
+    state = enabled ? {...state, sessionId} : ({...state}..remove(sessionId));
+    await ref.read(settingsStoreProvider).saveAutoApproveSessions(state);
   }
 
-  Future<void> setValue(bool value) async {
-    state = value;
-    await ref.read(settingsStoreProvider).saveAutoApprovePermissions(state);
+  Future<void> clear() async {
+    state = const {};
+    await ref.read(settingsStoreProvider).saveAutoApproveSessions(state);
   }
 }
 

@@ -5,9 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
 import '../../core/api/providers.dart';
-import '../../core/api/permission_provider.dart';
 import '../../core/models/server_config.dart';
-import '../../core/notifications/notification_service.dart';
 import '../../core/storage/settings_provider.dart';
 import '../../shared/widgets/app_toast.dart';
 import '../../core/storage/settings_store.dart';
@@ -95,6 +93,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final configs = managerState.configs;
     final activeId = managerState.activeId;
 
+    final autoAllowCount = ref.watch(autoApproveSessionsProvider).length;
     return Scaffold(
       headers: [
         AppBar(
@@ -220,27 +219,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('Auto-approve permissions'),
-                      Text(
-                        'Automatically allow all permission requests',
-                      ).xSmall.muted,
+                      const Text('Auto-allow permissions'),
+                      Text(switch (autoAllowCount) {
+                        0 => 'Off. Turn it on per session from its chat menu',
+                        1 => 'On in 1 session',
+                        _ => 'On in $autoAllowCount sessions',
+                      }).xSmall.muted,
                     ],
                   ),
                 ),
-                const Gap(8),
-                Switch(
-                  value: ref.watch(autoApprovePermissionsProvider),
-                  onChanged: (value) {
-                    ref
-                        .read(autoApprovePermissionsProvider.notifier)
-                        .setValue(value);
-                    if (value) {
-                      ref.read(pendingPermissionsProvider.notifier).state =
-                          const {};
-                      NotificationService.instance.cancelPermission();
-                    }
-                  },
-                ),
+                if (autoAllowCount > 0) ...[
+                  const Gap(8),
+                  OutlineButton(
+                    size: ButtonSize.small,
+                    onPressed: () =>
+                        ref.read(autoApproveSessionsProvider.notifier).clear(),
+                    child: const Text('Turn off'),
+                  ),
+                ],
               ],
             ),
           ),

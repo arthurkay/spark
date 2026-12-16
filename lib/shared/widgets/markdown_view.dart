@@ -286,6 +286,8 @@ class _MarkdownRenderer {
             fontSize: (style.fontSize ?? 14) * 0.92,
           ),
         );
+      case 'br':
+        return TextSpan(text: '\n', style: style);
       case 'img':
         return TextSpan(text: node.attributes['alt'] ?? '');
       default:

@@ -7,6 +7,8 @@ import '../../shared/file_type_utils.dart';
 import '../../shared/haptics.dart';
 import '../../shared/widgets/shimmer_loading.dart';
 import 'workspace_providers.dart';
+import '../../shared/widgets/no_focus_ring.dart';
+import '../../shared/widgets/leading_icon_input.dart';
 
 class FileTree extends ConsumerStatefulWidget {
   const FileTree({
@@ -120,13 +122,17 @@ class _FileTreeState extends ConsumerState<FileTree> {
           const Divider(indent: 12, endIndent: 12),
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-            child: TextField(
-              controller: _searchController,
-              placeholder: const Text('Search files'),
-              features: const [
-                InputFeature.leading(Icon(LucideIcons.search, size: 14)),
-              ],
-              onChanged: _onQueryChanged,
+            child: NoFocusRing(
+              child: LeadingIconInput(
+                icon: LucideIcons.search,
+                iconSize: 14,
+                child: TextField(
+                  controller: _searchController,
+                  placeholder: const Text('Search files'),
+                  decoration: const BoxDecoration(),
+                  onChanged: _onQueryChanged,
+                ),
+              ),
             ),
           ),
           Expanded(child: _buildBody(expanded, activePath)),

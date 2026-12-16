@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:io';
+import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -141,6 +142,17 @@ class LocalServerController extends Notifier<LocalServerState> {
   int _restartAttempts = 0;
   static const int _maxRestarts = 3;
 
+  /// The password this app gives the server it launches. opencode v2 refuses
+  /// unauthenticated requests and, without one, picks its own at startup; the
+  /// app chooses it instead so it can connect. Fresh per launch.
+  String? _password;
+
+  static String _newPassword() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(24, (_) => random.nextInt(256));
+    return base64Url.encode(bytes).replaceAll('=', '');
+  }
+
   @override
   LocalServerState build() {
     ref.onDispose(_handleDispose);
@@ -201,6 +213,7 @@ class LocalServerController extends Notifier<LocalServerState> {
       return;
     }
     _appendLog('Starting: opencode serve --port $port --hostname 127.0.0.1');
+    final password = _password = _newPassword();
     Process process;
     try {
       process = await Process.start(
@@ -208,6 +221,7 @@ class LocalServerController extends Notifier<LocalServerState> {
         ['serve', '--port', '$port', '--hostname', '127.0.0.1'],
         runInShell: Platform.isWindows,
         workingDirectory: _homeDir(),
+        environment: {'OPENCODE_SERVER_PASSWORD': password},
       );
     } catch (e) {
       _fail('Failed to launch opencode: $e');
@@ -229,7 +243,7 @@ class LocalServerController extends Notifier<LocalServerState> {
     if (_stopping || _disposed) return;
     if (healthy) {
       _restartAttempts = 0;
-      await _register(port);
+      await _register(port, password);
       state = state.copyWith(
         status: LocalServerStatus.healthy,
         clearError: true,
@@ -279,27 +293,31 @@ class LocalServerController extends Notifier<LocalServerState> {
   }
 
   Future<bool> _health(int port) async {
+    final dio = Dio(
+      BaseOptions(
+        baseUrl: 'http://127.0.0.1:$port',
+        connectTimeout: const Duration(milliseconds: 800),
+        receiveTimeout: const Duration(milliseconds: 800),
+        headers: {
+          if (_password != null)
+            'Authorization':
+                'Basic ${base64Encode(utf8.encode('opencode:$_password'))}',
+        },
+      ),
+    );
     try {
-      final dio = Dio(
-        BaseOptions(
-          baseUrl: 'http://127.0.0.1:$port',
-          connectTimeout: const Duration(milliseconds: 800),
-          receiveTimeout: const Duration(milliseconds: 800),
-        ),
-      );
-      final res = await dio.get(Endpoints.health);
-      if (res.statusCode != 200) return false;
-      final data = res.data;
-      if (data is Map) {
-        return data['healthy'] != false;
-      }
-      return true;
+      final res = await dio.get<dynamic>(Endpoints.info);
+      return res.statusCode == 200 &&
+          res.data is Map &&
+          (res.data as Map)['version'] != null;
     } catch (_) {
       return false;
+    } finally {
+      dio.close(force: true);
     }
   }
 
-  Future<void> _register(int port) async {
+  Future<void> _register(int port, String password) async {
     final config = ServerConfig(
       id: localServerId,
       name: 'Local SparkCode',
@@ -309,7 +327,7 @@ class LocalServerController extends Notifier<LocalServerState> {
     final activate = activeId == null || activeId == localServerId;
     await ref
         .read(serverManagerProvider.notifier)
-        .upsertServer(config, null, activate: activate);
+        .upsertServer(config, password, activate: activate);
   }
 
   void _onUnexpectedExit(int code) {

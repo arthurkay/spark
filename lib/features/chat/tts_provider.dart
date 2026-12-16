@@ -14,7 +14,6 @@ import '../../core/storage/settings_store.dart';
 import '../models/models_provider.dart';
 import 'tts_cache.dart';
 
-const _ttsSessionTitle = '[TTS Preprocessing]';
 const _minTextForLlm = 20;
 
 enum TtsStatus { idle, processing, playing, paused }
@@ -78,7 +77,6 @@ class TtsProgress {
 class TtsController {
   final FlutterTts _tts = FlutterTts();
   bool _initialized = false;
-  String? _sessionId;
   void Function(TtsState)? _onStateChange;
   TtsState _current = const TtsState();
 
@@ -390,72 +388,42 @@ class TtsController {
     progress.dispose();
   }
 
-  Future<String?> _getOrCreateSessionId(OpencodeClient client) async {
-    if (_sessionId != null) return _sessionId;
-    try {
-      final sessions = await client.listSessions();
-      for (final s in sessions) {
-        if (s.title == _ttsSessionTitle) {
-          _sessionId = s.id;
-          return _sessionId;
-        }
-      }
-    } catch (_) {}
-    try {
-      final session = await client.createSession(title: _ttsSessionTitle);
-      _sessionId = session.id;
-      return _sessionId;
-    } catch (_) {
-      return null;
-    }
-  }
-
   Future<String?> _llmRewrite(
     OpencodeClient client,
     String text,
     ModelSelection? model,
   ) async {
-    final sessionId = await _getOrCreateSessionId(client);
-    if (sessionId == null) return null;
     try {
-      final response = await client.sendMessage(
-        sessionId: sessionId,
+      final response = await client.generateText(
         model: model,
-        text:
-            'Rewrite the following text for natural text-to-speech narration. '
-            'Your goal is to produce text that sounds like a warm, articulate '
-            'human speaking naturally.\n\n'
-            'Rules:\n'
-            '- Write in flowing prose, never bullet points or lists\n'
-            '- Use commas for brief pauses, em-dashes for dramatic pauses, '
-            'ellipses for trailing off\n'
-            '- Add natural emphasis: slightly rephrase key points so they '
-            'land with weight\n'
-            '- Vary sentence length — mix short punchy sentences with longer '
-            'flowing ones\n'
-            '- Use contractions (don\'t, it\'s, we\'ll) and conversational '
-            'connectors (so, now, here\'s the thing, what\'s interesting is)\n'
-            '- For code or technical content, describe it conceptually, never '
-            'read syntax (say "a function that sorts a list" not "open brace, '
-            'def sort, open paren")\n'
-            '- Convert markdown formatting to spoken equivalents:\n'
-            '  - "heading:" → say it like a title, add a pause after\n'
-            '  - "bold text" → rephrase to emphasize naturally\n'
-            '  - "code block" → summarize what the code does\n'
-            '  - "link" → say "linked at..." or omit\n'
-            '- If the text is a list, convert to flowing narrative ("First we '
-            'do X, then Y, and finally Z")\n'
-            '- End with a natural cadence — don\'t trail off mid-thought\n\n'
-            'Output ONLY the rewritten text. No quotes, no labels, no explanation.\n\n'
-            '$text',
+        'Rewrite the following text for natural text-to-speech narration. '
+        'Your goal is to produce text that sounds like a warm, articulate '
+        'human speaking naturally.\n\n'
+        'Rules:\n'
+        '- Write in flowing prose, never bullet points or lists\n'
+        '- Use commas for brief pauses, em-dashes for dramatic pauses, '
+        'ellipses for trailing off\n'
+        '- Add natural emphasis: slightly rephrase key points so they '
+        'land with weight\n'
+        '- Vary sentence length — mix short punchy sentences with longer '
+        'flowing ones\n'
+        '- Use contractions (don\'t, it\'s, we\'ll) and conversational '
+        'connectors (so, now, here\'s the thing, what\'s interesting is)\n'
+        '- For code or technical content, describe it conceptually, never '
+        'read syntax (say "a function that sorts a list" not "open brace, '
+        'def sort, open paren")\n'
+        '- Convert markdown formatting to spoken equivalents:\n'
+        '  - "heading:" → say it like a title, add a pause after\n'
+        '  - "bold text" → rephrase to emphasize naturally\n'
+        '  - "code block" → summarize what the code does\n'
+        '  - "link" → say "linked at..." or omit\n'
+        '- If the text is a list, convert to flowing narrative ("First we '
+        'do X, then Y, and finally Z")\n'
+        '- End with a natural cadence — don\'t trail off mid-thought\n\n'
+        'Output ONLY the rewritten text. No quotes, no labels, no explanation.\n\n'
+        '$text',
       );
-      final rewritten = response.parts
-          .where(
-            (p) => p.type == 'text' && (p.text?.trim().isNotEmpty ?? false),
-          )
-          .map((p) => p.text!)
-          .join('\n\n');
-      unawaited(client.compactSession(sessionId));
+      final rewritten = response?.trim() ?? '';
       return rewritten.isNotEmpty ? rewritten : null;
     } catch (_) {
       return null;

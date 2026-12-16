@@ -111,3 +111,18 @@ final vcsProvider = FutureProvider.family<VcsInfo?, String?>((
     return null;
   }
 });
+
+/// Reads the project list from a background listener, where nothing else may
+/// be listening to [projectsProvider]: the subscription keeps it alive until
+/// it loads, and a failure yields an empty list instead of aborting the
+/// caller's refresh.
+Future<List<Project>> readProjectsForPolling(Ref ref) async {
+  final sub = ref.listen(projectsProvider.future, (_, _) {});
+  try {
+    return await sub.read();
+  } catch (_) {
+    return const [];
+  } finally {
+    sub.close();
+  }
+}

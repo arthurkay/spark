@@ -51,13 +51,12 @@ class PtyShellRunner {
       if (!done.isCompleted) done.completeError(Exception(message));
     }
 
-    final uri = buildPtyWebSocketUri(
-      client: client,
-      ptyId: session.id,
-      directory: directory,
-    );
-
     try {
+      final uri = await ptyWebSocketUri(
+        client: client,
+        ptyId: session.id,
+        directory: directory,
+      );
       channel = WebSocketChannel.connect(uri);
       subscription = channel.stream.listen(
         (data) {

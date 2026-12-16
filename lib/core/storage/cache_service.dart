@@ -20,16 +20,45 @@ class CacheService {
   CacheService._();
   static final CacheService instance = CacheService._();
 
-  Directory? _cacheDir;
+  Directory? _root;
+  String _scope = '_none';
+
+  /// Which server's cache reads and writes go to. Every cached payload
+  /// (projects, sessions, messages, files) belongs to one server; without
+  /// this, an unreachable server would show the previous server's data.
+  set scope(String? serverId) => _scope = (serverId == null || serverId.isEmpty)
+      ? '_none'
+      : serverId.replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
+
+  Future<Directory> get _base async {
+    if (_root != null) return _root!;
+    final appDir = await getApplicationDocumentsDirectory();
+    _root = Directory('${appDir.path}/cache/servers');
+    final legacy = Directory('${appDir.path}/cache/v2');
+    if (await legacy.exists()) {
+      try {
+        await legacy.delete(recursive: true);
+      } catch (_) {}
+    }
+    return _root!;
+  }
 
   Future<Directory> get _dir async {
-    if (_cacheDir != null) return _cacheDir!;
-    final appDir = await getApplicationDocumentsDirectory();
-    _cacheDir = Directory('${appDir.path}/cache');
-    if (!await _cacheDir!.exists()) {
-      await _cacheDir!.create(recursive: true);
-    }
-    return _cacheDir!;
+    final dir = Directory('${(await _base).path}/$_scope');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
+  /// Deletes everything cached for [serverId] — when that server is removed.
+  Future<void> deleteScope(String serverId) async {
+    final previous = _scope;
+    scope = serverId;
+    final name = _scope;
+    _scope = previous;
+    try {
+      final dir = Directory('${(await _base).path}/$name');
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } catch (_) {}
   }
 
   Future<void> write(String key, Map<String, dynamic> data) async {

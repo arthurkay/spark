@@ -26,8 +26,12 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     _resolveDirectory();
   }
 
+  TerminalTarget _target(String? directory) =>
+      TerminalTarget(directory: directory, sessionId: widget.sessionId);
+
   Future<void> _resolveDirectory() async {
     if (widget.directory != null) {
+      discardEndedTerminal(ref, _target(widget.directory));
       setState(() => _resolvedDirectory = widget.directory);
       return;
     }
@@ -35,14 +39,16 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       final dir = await ref.read(
         sessionDirectoryProvider(widget.sessionId!).future,
       );
-      if (mounted) setState(() => _resolvedDirectory = dir);
+      if (!mounted) return;
+      discardEndedTerminal(ref, _target(dir));
+      setState(() => _resolvedDirectory = dir);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final ctrl = _resolvedDirectory != null
-        ? ref.watch(terminalProvider(_resolvedDirectory))
+        ? ref.watch(terminalProvider(_target(_resolvedDirectory)))
         : null;
     final state = ctrl?.state;
 
@@ -69,7 +75,6 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
                 ),
                 onPressed: () async {
                   await ctrl?.kill();
-                  ref.invalidate(terminalProvider(_resolvedDirectory));
                   if (context.mounted) context.pop();
                 },
               ),

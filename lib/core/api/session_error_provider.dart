@@ -57,28 +57,31 @@ class SessionErrorReporterController extends Notifier<void> {
   static const Duration _dedupeWindow = Duration(seconds: 4);
 
   void _onEvent(OpencodeEvent event) {
-    if (event.type != 'session.error') return;
+    if (event.type != 'session.execution.failed' &&
+        event.type != 'session.error') {
+      return;
+    }
     final props = event.properties;
-    developer.log('session.error: ${jsonEncode(props)}', name: 'SSE');
+    developer.log('${event.type}: ${jsonEncode(props)}', name: 'SSE');
 
-    final sessionId = (props['sessionID'] ?? props['session_id'] ?? '')
-        .toString();
+    final sessionId = (props['sessionID'] ?? '').toString();
     final errorObj = props['error'];
     String message = 'The session hit an error.';
     String? errorType;
     int? statusCode;
     if (errorObj is Map<String, dynamic>) {
-      errorType = errorObj['name'] as String?;
+      errorType = (errorObj['type'] ?? errorObj['name']) as String?;
       final data = errorObj['data'];
-      if (data is Map<String, dynamic>) {
-        final m = data['message'];
-        if (m is String && m.isNotEmpty) message = m;
-        statusCode = data['statusCode'] as int?;
-      }
+      final m = errorObj['message'] ?? (data is Map ? data['message'] : null);
+      if (m is String && m.isNotEmpty) message = m;
+      final status =
+          errorObj['status'] ?? (data is Map ? data['statusCode'] : null);
+      if (status is int) statusCode = status;
       if (message == 'The session hit an error.' && errorType != null) {
         message = errorType;
       }
     }
+    if (errorType == 'aborted') return;
 
     final signature = '$sessionId|$errorType|$message';
     final now = DateTime.now();

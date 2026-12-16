@@ -42,7 +42,11 @@ final sessionsProvider = StreamProvider<List<Session>>((ref) async* {
     yield [];
     return;
   }
-  final directory = ref.watch(selectedWorkspaceProvider)?.worktree;
+  final workspace = ref.watch(selectedWorkspaceProvider);
+  final directory = workspace?.worktree;
+  final projectId = workspace != null && workspace.isServerProject
+      ? workspace.id
+      : null;
   final cacheKey =
       'sessions/${directory != null ? Uri.encodeComponent(directory) : 'all'}.json';
   yield* cacheFirstThenFetch<Session>(
@@ -53,7 +57,10 @@ final sessionsProvider = StreamProvider<List<Session>>((ref) async* {
       ),
     ),
     fetch: () async {
-      final sessions = await client.listSessions(directory: directory);
+      final sessions = await client.listSessions(
+        directory: directory,
+        projectId: projectId,
+      );
       sessions.removeWhere(_isHiddenSession);
       _sortSessions(sessions);
       await CacheService.instance.write(cacheKey, {
@@ -80,23 +87,9 @@ final allSessionsProvider = StreamProvider<List<Session>>((ref) async* {
       ),
     ),
     fetch: () async {
-      final projects = await ref.watch(projectsProvider.future);
-      final directories = projects
-          .where((p) => !p.isGlobal)
-          .map((p) => p.worktree)
+      final all = (await client.listSessions())
+          .where((s) => !_isHiddenSession(s))
           .toList();
-      final results = await Future.wait([
-        client.listSessions(),
-        for (final dir in directories) client.listSessions(directory: dir),
-      ]);
-      final seen = <String>{};
-      final all = <Session>[];
-      for (final sessions in results) {
-        for (final s in sessions) {
-          if (_isHiddenSession(s)) continue;
-          if (seen.add(s.id)) all.add(s);
-        }
-      }
       _sortSessions(all);
       await CacheService.instance.write(cacheKey, {
         'items': all.map((s) => s.toJson()).toList(),
@@ -121,8 +114,13 @@ class SessionLifecycleListener extends Notifier<void> {
       switch (event.type) {
         case 'session.created':
         case 'session.deleted':
+        case 'session.moved':
           refreshSessions(ref);
           refreshProjects(ref);
+        case 'session.renamed':
+        case 'session.archived':
+        case 'session.unarchived':
+          refreshSessions(ref);
       }
     });
   }

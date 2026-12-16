@@ -20,7 +20,10 @@ project files and diffs.
 - Serialization: hand-written `fromJson`/`toJson` on model classes (build_runner
   is incompatible with the installed Dart 3.10 toolchain, so no codegen).
 - Storage: **flutter_secure_storage** (server password) + **shared_preferences**
-  (host/port, workspace selection, theme, collapse preference).
+  (host/port, workspace selection, theme, collapse preference). The offline
+  cache (`CacheService`) is scoped per server (`cache/servers/<serverId>/`):
+  `ServerManagerController` sets the scope when the active server changes and
+  deletes it when a server is removed or disconnected.
 - Branding note: the opencode server API username (`opencode`) and the internal
   Dart identifiers (`opencodeClientProvider`, `OpencodeClient`, SharedPreferences
   keys `opencode_*`) are **real server API values** and must NOT be renamed to
@@ -36,7 +39,9 @@ flutter pub get
 # Static analysis (ALWAYS run before considering a task done)
 flutter analyze
 
-# Format code (ALWAYS run before considering a task done)
+# Format code (ALWAYS run before considering a task done). Use the Flutter
+# SDK's dart (Dart >= 3.10): an older system `dart` cannot parse the
+# null-aware map elements (`'key': ?value`) this code uses.
 dart format .
 
 # Run tests
@@ -49,125 +54,176 @@ flutter run
 flutter run --profile
 ```
 
-## opencode server API
+## opencode server API (v2 only)
 
-The app talks to the opencode server documented at https://opencode.ai/docs/server/.
-Start a server for manual testing with:
+The app targets the **opencode v2** server API (verified against 2.5.1) and does
+not support v1 servers: `OpencodeClient.info()` throws
+`UnsupportedServerException` when `/api/info` is missing (v1 answers its old
+routes with the web UI's HTML) or reports a major version below
+`minimumServerMajor`. The full spec is served at `GET /openapi.json` (behind auth).
 
 ```bash
-opencode serve --port 4096
-# with auth:
+opencode serve --port 4096                      # prints a generated password
 OPENCODE_SERVER_PASSWORD=secret opencode serve --port 4096
 ```
 
-Key endpoints used:
+Auth: HTTP Basic, username `opencode`. v2 **always** requires a password — the
+server generates one at startup unless `OPENCODE_SERVER_PASSWORD` is set. The
+in-app local server (`local_server_provider.dart`) generates its own per launch
+and passes it via that env var.
 
-- `GET /global/health` — health check on connect.
-- `GET /event` — SSE stream; primary source of real-time updates.
-- `GET/POST/DELETE /session`, `GET /session/status` — sessions.
-  - `?directory=<worktree>` query param scopes the session list to a project.
-  - `POST /session?directory=<worktree>` creates a session rooted at a project.
-- `GET /session/:id` — single session (used to resolve its `directory`).
-- `GET /session/:id/message`, `POST /session/:id/prompt_async` — messages.
-- `POST /session/:id/permissions/:permissionID` — respond to permission requests.
-- `GET /config/providers`, `GET /agent` — model + agent lists.
-- `GET /project`, `GET /project/current` — workspaces/projects
-  (`id`, `worktree`, `vcs`).
-- `GET /file?path=&directory=`, `GET /file/content?path=&directory=` — project-
-  scoped file browsing/diff. `directory` scopes paths to the project worktree.
-- `GET /session/:id/diff` — diffs.
+Conventions that apply everywhere:
 
-Note: a `directory` query param (not a body field) scopes sessions, files, and
-file content to a project worktree. This is how the app keeps a session's file
-browser limited to that project.
+- Every route lives under `/api/…`.
+- Responses are wrapped: `{ data: … }` (lists may add `cursor`). Exceptions:
+  `GET /api/project` returns a bare array. `OpencodeClient` unwraps via
+  `_data` / `_dataList` / `_dataMap`.
+- A project is addressed by the deepObject query param
+  `location[directory]=<abs dir>` (`OpencodeClient.location(dir)`). **Forms,
+  permissions, files, VCS and PTY are location-scoped** — an unscoped
+  `GET /api/form` returns nothing even when the project has a pending form, so
+  listeners poll unscoped *and* once per known project.
 
-Session listing gotcha: a bare `GET /session` (no `directory`) only returns
-global/unscoped sessions — sessions created with `?directory=<worktree>` are
-scoped to that worktree and will NOT appear in the unscoped list. So
-`allSessionsProvider` (`lib/features/sessions/sessions_provider.dart`) fetches the
-unscoped list AND one `GET /session?directory=<worktree>` per known project, then
-merges + dedupes by session id. This ensures sessions created from the app remain
-visible after navigating away.
+Endpoints used (paths in `lib/core/api/endpoints.dart`):
 
-Auth: optional HTTP Basic auth. Username defaults to `opencode`
-(`OPENCODE_SERVER_USERNAME`), password from `OPENCODE_SERVER_PASSWORD`.
+- `GET /api/info` — `{version, …}`; connection check.
+- `GET /api/event` — SSE stream (see below).
+- Sessions: `GET /api/session?limit&order&archived&directory&project&cursor`
+  (spans **all** projects; `listSessions` follows `cursor.next` up to
+  `maxTotal` — a follow-up page sends only `cursor` + `limit`, the cursor encodes
+  the filters), `POST /api/session` `{title, location:{directory}}`,
+  `PATCH /api/session/:id` `{title?, archived?}` (204), `DELETE`,
+  `GET /api/session/active` → `{data:{ses_…:{type:"running"}}}`.
+  `Session` has `projectID` and `location.directory`; the list groups sessions
+  by `projectID`, falling back to a path match.
+- Messages: `GET /api/session/:id/message?limit&order&cursor&type`. Default
+  order is newest first; with `order=desc`, `cursor.next` pages to **older**
+  items. Never combine `cursor` with `order`. Items are typed: `user`
+  (`text`, `files[]`), `assistant` (`content[]` blocks: `text` / `reasoning` /
+  `tool`; `finish`; `error{type,message,status}`), `shell`, `idle`
+  (`outcome` succeeded|failed|interrupted), plus `synthetic`, `system`,
+  `skill`, `compaction`, `*-switched`. `MessageWithParts.fromV2`
+  (`lib/core/models/message.dart`) maps them into the app's message/part shape.
+- Turn control: `POST /api/session/:id/prompt` `{id, text, files[]}` — **no
+  model/agent field**. `id` is a client-made message id (`newMessageId`,
+  `lib/core/models/message_id.dart`) that makes a retry idempotent: the offline
+  queue keeps one per queued message, so a resend never duplicates it. Files
+  are `{uri: "data:<mime>;base64,…", name}` (`promptFile`); set those first with `POST …/model` `{model:{id,providerID}}`
+  and `POST …/agent` `{agent}` (`ChatController._applySessionSettings` does so
+  only when they differ from the transcript's last). `POST …/interrupt` stops a
+  turn. `POST …/compact` `{}`.
+- Undo/redo and fork: `POST …/revert/stage` `{messageID, files: true}` hides
+  that message onward and restores files (`session.revert.messageID`);
+  `DELETE …/revert` redoes; `POST …/revert/commit` deletes for good, as does the
+  next prompt. `visibleMessageIdsProvider` stops at
+  `ChatState.revertMessageId` (`messagesBeforeRevert`), and `UndoBanner`
+  (`lib/features/chat/turn_actions.dart`) offers Redo/Discard.
+  `POST …/fork` `{before?}` copies a session; "Fork from here" puts the
+  message into the new session's draft (`chatDraftKey`).
+- Rabbit-hole mode is a session instruction entry:
+  `PUT/DELETE /api/experimental/session/:id/instructions/entries/spark-rabbit-hole`
+  `{value}`.
+- Models/agents: `GET /api/provider` (names), `GET /api/model?types=chat`
+  (`enabled` models), `GET /api/model/default`, `GET /api/agent`
+  (`{id, mode, hidden}` — `id` is the agent name). There is no default agent in
+  config; `defaultAgentProvider` prefers `build`.
+- Files: `GET /api/fs/list?path=` (`{path (relative, directories end in "/"),
+  type}`), `GET /api/fs/read/<path>` (raw bytes → `FileContent.fromBytes`),
+  `POST /api/experimental/fs/write?path=` (octet-stream body). mkdir/rm/mv run
+  as one-off commands through `/api/shell` (`OpencodeClient.exec`: start, poll
+  status, read output, delete), with `PtyShellRunner` as the fallback for
+  servers without it.
+- VCS/projects: `GET /api/vcs` → `{branch:{current,default}}`,
+  `POST /api/vcs/init`, `GET /api/project`, `PATCH /api/project/:id` `{name}`,
+  `GET /api/location` (current project).
+- Diff: `GET /api/session/:id/diff?from&to` — `from`/`to` are **user message
+  ids**; the whole-session diff is first → newest user message.
+- Text generation without a session: `POST /api/experimental/generate/text`
+  `{prompt, model}` → `{data:{text}}` (used by TTS preprocessing).
+- PTY: `/api/pty`, `/api/pty/:id` (GET/PUT `{size}`/DELETE). The WebSocket
+  cannot carry Basic auth: get a single-use ticket from
+  `POST /api/pty/:id/connect-token` (header `x-opencode-ticket: 1`, ~60s) and
+  connect to `ws://…/api/pty/:id/connect?cursor=0&ticket=…&location[directory]=…`.
+  `ptyWebSocketUri` (`lib/core/api/pty_ws.dart`) does this; call it again for
+  **every** (re)connect.
+- Session terminals (persistent): a chat's terminal comes from
+  `/api/experimental/session/:id/terminal` (list/create) and
+  `/api/experimental/persistent-pty/:id` (resize/remove/connect-token/connect),
+  so the phone and desktop share one shell that survives reconnects and the
+  app closing. `PtyController` reuses a running one, falls back to `/api/pty`
+  on 404/501, and connects with `takeover=true` (one controller at a time; a
+  second attach without it is closed with 4404). Text frames are JSON control
+  messages, never output; it resumes from `replay_complete.endOffset` and,
+  after another client takes control, takes it back on the next keystroke.
+  Disposing only detaches; the trash button removes the shell.
 
-### SSE event types (`GET /event`)
+### SSE events (`GET /api/event`)
 
-The `/event` stream emits `GlobalEvent` objects (`{ directory, payload }`) whose
-`payload` is a discriminated union on `type`. Event types the app cares about:
+Lines are `data: {id, created, type, location, data:{…}, durable}` with
+`: heartbeat` comments; `OpencodeEvent.properties` is `data`. The decoder is a
+streaming `Utf8Decoder` so multi-byte characters split across chunks survive.
+v2 emits **no `session.status`** — turn state comes from:
 
-- `permission.asked` — a new permission request. `payload.properties`
-  is `{ id, sessionID, permission, patterns[], metadata, always[],
-  tool: { messageID, callID } }`. The `permission` field is the action
-  string (e.g. `bash`, `edit`); `patterns` lists the affected paths.
-  There is also a newer `permission.v2.asked` whose properties are
-  `{ id, sessionID, action, resources[], save[], metadata, source }`.
-- `permission.replied` — a permission was answered. `payload.properties`
-  is `{ sessionID, requestID, reply }` where `reply` ∈ `once`/`always`/
-  `reject`. Note the event key is `requestID` (not `permissionID`) and
-  the answer field is `reply` (not `response`). `permission.v2.replied`
-  mirrors this with a `reply` object.
-- `message.updated` / `message.removed` — message create/update/delete.
-- `message.part.updated` / `message.part.removed` — streaming message parts
-  (text/reasoning/tool/file/etc.); `message.part.updated` may carry a `delta`.
-- `session.created` / `session.updated` / `session.deleted` — session lifecycle.
-- `session.status` — `idle` | `retry` | `busy`.
-- `session.idle` / `session.compacted` / `session.diff` / `session.error`.
-- `file.edited` / `file.watcher.updated` (`add` | `change` | `unlink`).
-- `todo.updated`, `command.executed`, `vcs.branch.updated`.
-- `server.connected`, `server.instance.disposed`.
-- `installation.updated`, `installation.update-available`.
-- `lsp.updated`, `lsp.client.diagnostics`.
-- `pty.*` and `tui.*` events are TUI/terminal-specific (unused by the app).
+- `session.execution.started` / `.succeeded` / `.failed{error}` /
+  `.interrupted` — authoritative running state (also `GET /api/session/active`
+  on connect/reconnect).
+- `session.step.started{assistantMessageID, agent, model}` (creates the
+  assistant message), `.first-token`, `.streamed`, `.ended{finish}`, `.failed`.
+- `session.text|reasoning.started{assistantMessageID, ordinal}`, `.delta{ordinal,
+  delta}`, `.ended{ordinal, text}`. **`ordinal` counts per block type** (text
+  after reasoning is text ordinal 0), so `v2BlockId(msgId, kind, ordinal)` matches
+  the ids `fromV2` derives from a reloaded message. Blocks may overlap (text can
+  start before reasoning ends).
+- `session.tool.input.started/delta/ended`, `.called{input}`, `.progress`,
+  `.success{content}`, `.failed{error}` — merged into a tool part via
+  `v2ToolPartJson`.
+- `session.retry.scheduled`, `session.inbox.*`, `session.model|agent.selected`,
+  `session.compaction.*`, `session.usage.updated`,
+  `session.created|deleted|renamed|archived|unarchived|moved`.
+- `permission.asked{id, sessionID, action, resources, save, source}`,
+  `permission.replied{sessionID, requestID, reply}`.
+- `form.created{form}`, `form.replied{id}`, `form.cancelled{id}`.
+- `server.connected`; the client synthesizes `server.reconnected`.
 
-Full type source: `packages/sdk/js/src/gen/types.gen.ts` (`Event` union) in the
-`anomalyco/opencode` repo.
+Tool names changed in v2: `shell` (input `{command}`) and `subagent` are shown
+under their v1 names `bash` / `task` (`v2ToolName`); `write` takes
+`{path, content}`.
 
-### Permission response API
+### Permissions
 
-Respond to a `permission.asked` request with:
+Auto-allow is **per session** (`autoApproveSessionsProvider`, toggled from
+the chat's session options or its header). Pending requests are never
+auto-rejected for age.
 
-```
-POST /session/:id/permissions/:permissionID
-```
+`GET /api/permission/request` (location-scoped) lists pending requests; reply
+with `POST /api/session/:id/permission/:requestID/reply`
+`{decision: once|always|reject, message?}`. Modelled as `PermissionRequest`
+(`lib/core/models/permission.dart`).
 
-The `:permissionID` is the `Permission.id` from the `permission.asked` event.
-The body carries the `response` string (e.g. `once` / `always` / `reject`),
-mirrored back on the `permission.replied` event as `{ sessionID, requestID,
-reply }`. The app models the request as `PermissionRequest` in
-`lib/core/models/permission.dart`.
+### Forms (questions are forms)
 
-### Questions (separate from permissions)
+v2 replaced the question API with generic **forms**. The agent's `question` tool
+creates a form with `metadata: {kind: "question", tool: {messageID, id}}` and one
+field per question (`type: string` with `options`, `custom` for free text;
+`multiselect` for multi-answer). Other forms can use every field type: `string`
+(`format`, `pattern`, length), `number`, `integer` (bounds), `boolean`,
+`multiselect` (item counts), and `external` (a URL completed elsewhere), with
+`hidden` and `when: [{key, op: eq|neq, value}]` conditions.
 
-Questions are a **distinct** API from permissions. They represent prompts the
-agent asks the user to choose among options (or provide free text). The app does
-NOT treat questions as permissions — it polls and renders them separately.
+- List: `GET /api/form` (location-scoped) or `GET /api/session/:id/form`.
+- Reply: `POST /api/session/:id/form/:formID/reply` `{answer: {key: value}}`
+  (204). Cancel: `DELETE /api/session/:id/form/:formID`.
 
-- `GET /question` — returns the list of pending `QuestionRequest` objects
-  (`id` prefixed `que_…`, `sessionID`, `questions[]`, `tool: { messageID,
-  callID }`). Each question has `question`, `header`, `options[]` (each
-  `{ label, description }`), `multiple` (bool), and `custom` (bool for free
-  text). The app keys pending questions by `messageID`/`callID` so a tool chip
-  can look up its matching request.
-- `POST /question/:requestID/reply` — body `{ "answers": [[label], ...] }`
-  (an array of label-arrays, one per question; for single-select, each inner
-  array has one label). For free-text (`custom`) questions the answer is the
-  typed string.
-- `POST /question/:requestID/reject` — dismiss/reject the request.
-
-The app models these as `QuestionRequest` (`lib/core/models/question.dart`),
-fetches via `OpencodeClient.listQuestions()` / `replyQuestion()` /
-`rejectQuestion()`, and tracks them in `pendingQuestionsProvider`
-(`lib/core/api/question_provider.dart`). `QuestionListenerController` polls
-`GET /question` every 8s and also refreshes on `question.*` SSE events and
-`server.reconnected`. The tool chip's question sheet (`_QuestionSheetBody` in
-`lib/features/chat/message_bubble.dart`) looks up the pending request by
-`messageID`/`callID`, renders selectable option chips (single vs multi per
-`multiple`), and submits via `replyQuestion`. It resolves the `requestID` **live**
-from `pendingQuestionsProvider` at submit time (via `messageKey`/`callKey`) so a
-question that was populated after the sheet opened still submits — do NOT rely only
-on the `requestID` captured when the sheet was built (it may be empty).
+Model: `FormRequest` / `FormFieldSpec` (`lib/core/models/form.dart`), with
+`validateFormValue` and `buildFormAnswer` (only visible, answered fields). The
+server rejects a reply until every visible `external` field is acknowledged
+with `true` ("External form field must be acknowledged"); the sheet sets it
+when the user taps **Open**. `FormListenerController`
+(`lib/core/api/form_provider.dart`) keeps `pendingFormsProvider` current from
+`form.*` events plus an 8s poll. UI: `FormSheetBody` / `openFormSheet` /
+`FormBanner` (`lib/features/forms/form_sheet.dart`). A question tool chip opens
+the pending form matching its call (`formForTool`, exact `callID` first), or a
+read-only summary once it has been answered.
 
 ## Performance
 
@@ -212,9 +268,9 @@ don't inline `Duration`/`Curves` literals. Haptics go through
 `lib/shared/haptics.dart`; `shadcn`'s `enableFeedback` is the click-sound path and
 does not vibrate.
 
-Pushed routes use `CupertinoPage` (`lib/app/router.dart`), which animates the
-outgoing page and provides the edge swipe-back gesture. Use `context.push` — do
-not hand-roll `Navigator.push(MaterialPageRoute(...))`, it won't match.
+Pushed routes use `_stackPage` (`lib/app/router.dart`): a `CustomTransitionPage`
+with a quick slide-and-fade from the right, timed by `Motion`. Use `context.push`
+— do not hand-roll `Navigator.push(MaterialPageRoute(...))`, it won't match.
 
 ## Conventions
 
@@ -222,6 +278,10 @@ not hand-roll `Navigator.push(MaterialPageRoute(...))`, it won't match.
 - **Do NOT commit or push code unless explicitly asked to.** The user must
   explicitly request a commit (e.g. "commit this", "push", "commit and push").
   Never auto-commit after making changes — always wait for the user's go-ahead.
+- Inputs with a leading icon use `LeadingIconInput`
+  (`lib/shared/widgets/leading_icon_input.dart`), not `InputFeature.leading`:
+  shadcn's `TextField` paints text unclipped, so long text slides over the
+  icon.
 - Prefer shadcn_flutter widgets (`ShadcnApp`, `Button`, `Card`, `Input`,
   `TextArea`, `Select`, `Sheet`, `Badge`, etc.). Do not import `package:flutter/material.dart`
   for UI unless a specific primitive is unavailable.
@@ -270,24 +330,25 @@ not hand-roll `Navigator.push(MaterialPageRoute(...))`, it won't match.
 ## Chat working state
 
 - `ChatController` (`lib/features/chat/chat_provider.dart`) drives the "working"
-  indicator. On `send()` it sets `_optimisticBusy = true` and marks the session busy;
-  it is cleared when `session.idle` / `session.status` idle / `idle` / `step-finish` /
-  `session.error` SSE events arrive, OR when a `load()` observes the conversation tail
-  is no longer an in-progress assistant message (robust against missing idle events).
-- `_deriveWorking()` treats the session as busy ONLY when the **last message** is an
-  assistant message with no `timeCompleted`. A stale incomplete assistant message left
-  by an interrupted turn (server restarted mid-generation) must NOT keep "working" on
-  once a newer message follows it.
-- On a failed `send()` the error is surfaced in the composer (red banner) and the
-  **Abort session** action is shown so a stuck/busy session can be recovered via
-  `controller.abort()`.
-- `abort()` calls `POST /session/:id/abort` then keeps `_aborting = true` until a
-  `session.idle` / `session.status` idle event arrives (via `_clearAbort()`), OR a
-  15-second `_abortTimer` fires as a fallback. This prevents subsequent
-  `session.status` busy events from re-enabling "working" before the server
-  confirms the session actually stopped. On `server.reconnected`,
-  `_verifySessionStatus()` auto-aborts if the conversation tail is a stale
-  incomplete assistant message.
+  indicator via `computeWorkingState`: working while `_optimisticBusy` (set by
+  `send()`), or `_running` (server execution state from
+  `session.execution.started` and `GET /api/session/active`), or the tail is a
+  generating assistant message — never while `_aborting`.
+- `session.execution.succeeded/failed/interrupted` clear the turn
+  (`_onExecutionEnded`); a `load()` also clears `_optimisticBusy` when the server
+  is not running and an `idle` item newer than the send is at the tail.
+- `isTailGenerating()` looks only at the **last turn item** (user, assistant or
+  idle): busy only for an assistant message with no error and no
+  `time.completed`. An aborted turn (`error.type: "aborted"`, followed by
+  `idle outcome: interrupted`) is finished.
+- Stream deltas are buffered per part id and flushed every ~50ms.
+- A failed `send()` surfaces its error in the composer and offers **Abort
+  session**.
+- `abort()` tears the UI down synchronously, calls `POST …/interrupt`, and keeps
+  `_aborting = true` until `session.execution.interrupted` (or another
+  execution-ended event) arrives, with a 30-second `_abortTimer` fallback.
+- `load()` must not let a cache write failure reach its catch-all (which forces
+  `working: false`): the cache write has its own `try`.
 
 ## Releases
 
@@ -319,13 +380,14 @@ lib/
   core/
     api/                 # opencode_client, sse_client, endpoints, providers
     models/              # data models (hand-written fromJson/toJson)
-    notifications/       # local notification service (permission alerts)
+    notifications/       # local notification service (permission + form alerts)
     storage/             # connection + settings persistence
   features/
     connection/          # server setup, connection state, settings screen
     sessions/            # sessions list, project grouping, workspace selection
     chat/                # message thread + composer + streaming + tool chips
     permissions/         # permission approval (banner + sheet)
+    forms/               # form/question answer sheet + banner
     models/              # model + agent selector
     files/               # file browser + diff viewer
   shared/widgets/        # reusable widgets (markdown, code highlight, sheets)

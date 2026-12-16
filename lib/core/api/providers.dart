@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/legacy.dart';
 
 import '../models/server_config.dart';
 import '../models/server_connection.dart';
+import '../storage/cache_service.dart';
 import '../storage/connection_store.dart';
 import 'opencode_client.dart';
 import 'sse_client.dart';
@@ -46,7 +47,14 @@ class ServerManagerState {
 
 class ServerManagerController extends Notifier<ServerManagerState> {
   @override
-  ServerManagerState build() => const ServerManagerState();
+  ServerManagerState build() {
+    listenSelf((previous, next) {
+      if (previous?.activeId != next.activeId) {
+        CacheService.instance.scope = next.activeId;
+      }
+    });
+    return const ServerManagerState();
+  }
 
   ConnectionStore get _store => ref.read(connectionStoreProvider);
 
@@ -85,6 +93,7 @@ class ServerManagerController extends Notifier<ServerManagerState> {
 
   Future<void> removeServer(String serverId) async {
     await _store.removeServer(serverId);
+    await CacheService.instance.deleteScope(serverId);
     final configs = await _store.loadAll();
     final activeId = await _store.loadActiveId();
     String? password;
@@ -151,6 +160,7 @@ class ServerManagerController extends Notifier<ServerManagerState> {
   Future<void> disconnect() async {
     if (state.activeId == null) return;
     await _store.removeServer(state.activeId!);
+    await CacheService.instance.deleteScope(state.activeId!);
     final configs = await _store.loadAll();
     final activeId = configs.isNotEmpty ? configs.first.id : null;
     String? password;
@@ -202,42 +212,46 @@ class SessionActivityController extends Notifier<Set<String>> {
       if (event == null) return;
       _onEvent(event);
     });
+    Future.microtask(_syncFromServer);
     return const <String>{};
   }
 
-  void _onEvent(OpencodeEvent event) {
-    switch (event.type) {
-      case 'session.status':
-        final props = event.properties;
-        final status = props['status'];
-        final sid = _sid(props);
-        if (sid == null) return;
-        if (status is Map && status['type'] == 'busy') {
-          state = {...state, sid};
-        } else if (status is Map && status['type'] == 'idle') {
-          state = {...state}..remove(sid);
-        }
-      case 'session.idle':
-        final sid = _sid(event.properties);
-        if (sid != null) state = {...state}..remove(sid);
-      case 'session.updated':
-      case 'session.deleted':
-        break;
-      case 'server.reconnected':
-        break;
-    }
+  /// Replaces the busy set with the server's list of running sessions — the
+  /// ground truth after a (re)connect, when start/end events may have been
+  /// missed.
+  Future<void> _syncFromServer() async {
+    final client = ref.read(opencodeClientProvider);
+    if (client == null) return;
+    try {
+      final active = await client.activeSessions();
+      if (!ref.mounted) return;
+      state = active;
+    } catch (_) {}
   }
 
-  String? _sid(Map<String, dynamic> props) {
-    if (props['sessionID'] is String) return props['sessionID'] as String;
-    final info = props['info'];
-    if (info is Map && info['sessionID'] is String) {
-      return info['sessionID'] as String;
+  void _onEvent(OpencodeEvent event) {
+    final sid = event.properties['sessionID'];
+    switch (event.type) {
+      case 'session.execution.started':
+        if (sid is String) setBusy(sid, true);
+      case 'session.execution.succeeded':
+      case 'session.execution.failed':
+      case 'session.execution.interrupted':
+      case 'session.idle':
+      case 'session.deleted':
+        if (sid is String) setBusy(sid, false);
+      case 'session.status':
+        final status = event.properties['status'];
+        final type = status is Map ? status['type'] : status;
+        if (sid is String && type == 'busy') setBusy(sid, true);
+        if (sid is String && type == 'idle') setBusy(sid, false);
+      case 'server.reconnected':
+        _syncFromServer();
     }
-    return null;
   }
 
   void setBusy(String id, bool busy) {
+    if (busy == state.contains(id)) return;
     if (busy) {
       state = {...state, id};
     } else {

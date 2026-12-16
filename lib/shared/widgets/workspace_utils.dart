@@ -31,9 +31,14 @@ List<WorkspaceGroup> buildWorkspaceGroups(
     return best ?? '__ungrouped__';
   }
 
+  final worktreeById = {
+    for (final p in sortedProjects)
+      if (p.worktree.isNotEmpty) p.id: p.worktree,
+  };
   final buckets = <String, List<Session>>{};
   for (final session in sessions) {
-    final key = workspaceKeyFor(session.directory);
+    final key =
+        worktreeById[session.projectID] ?? workspaceKeyFor(session.directory);
     buckets.putIfAbsent(key, () => []).add(session);
   }
 

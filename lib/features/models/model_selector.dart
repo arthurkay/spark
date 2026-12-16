@@ -6,6 +6,8 @@ import '../../shared/haptics.dart';
 import '../../core/models/provider.dart';
 import '../../shared/widgets/sheet_keyboard_padding.dart';
 import 'models_provider.dart';
+import '../../shared/widgets/no_focus_ring.dart';
+import '../../shared/widgets/leading_icon_input.dart';
 
 void openModelPicker({
   required BuildContext context,
@@ -233,17 +235,21 @@ class _ModelPickerListState extends State<_ModelPickerList> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          controller: _searchController,
-          placeholder: const Text('Search models...'),
-          border: Border.all(color: Colors.transparent),
-          features: const [
-            InputFeature.leading(Icon(LucideIcons.search, size: 16)),
-          ],
-          onChanged: (value) => _searchDebouncer.run(() {
-            if (!mounted) return;
-            setState(() => _query = value.trim());
-          }),
+        NoFocusRing(
+          child: LeadingIconInput(
+            icon: LucideIcons.search,
+            showBorder: false,
+            child: TextField(
+              controller: _searchController,
+              placeholder: const Text('Search models...'),
+
+              decoration: const BoxDecoration(),
+              onChanged: (value) => _searchDebouncer.run(() {
+                if (!mounted) return;
+                setState(() => _query = value.trim());
+              }),
+            ),
+          ),
         ),
         const Gap(8),
         Flexible(

@@ -8,6 +8,7 @@ class PtySession {
     required this.status,
     this.pid,
     this.exitCode,
+    this.persistent = false,
   });
 
   final String id;
@@ -19,10 +20,19 @@ class PtySession {
   final int? pid;
   final int? exitCode;
 
+  /// A session terminal from the server's persistent terminal service, rather
+  /// than a plain `/api/pty` one. Its connect, resize and remove calls use the
+  /// persistent-pty endpoints.
+  final bool persistent;
+
   bool get isRunning => status == 'running';
 
-  factory PtySession.fromJson(Map<String, dynamic> json) {
+  factory PtySession.fromJson(
+    Map<String, dynamic> json, {
+    bool persistent = false,
+  }) {
     return PtySession(
+      persistent: persistent,
       id: (json['id'] ?? '').toString(),
       title: (json['title'] ?? '').toString(),
       command: (json['command'] ?? '').toString(),

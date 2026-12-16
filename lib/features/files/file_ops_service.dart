@@ -1,5 +1,6 @@
+import 'dart:convert';
+
 import '../../core/api/opencode_client.dart';
-import 'file_write_service.dart';
 import 'pty_shell_runner.dart';
 
 class FileOpsResult {
@@ -13,6 +14,7 @@ class FileOpsService {
 
   final OpencodeClient client;
   PtyShellRunner? _runner;
+  bool _shellAvailable = true;
 
   PtyShellRunner get _pty {
     _runner ??= PtyShellRunner(client: client);
@@ -25,112 +27,75 @@ class FileOpsService {
     String? content,
   }) async {
     try {
-      if (content != null && content.isNotEmpty) {
-        // Content goes through PtyFileWriter, which streams the payload as
-        // stdin of a running `base64 -d`. A single `echo "<base64>"` command
-        // line is truncated by the TTY past ~4 KB and mangles non-ASCII text.
-        await PtyFileWriter(
-          client: client,
-        ).write(path: path, directory: directory, content: content);
-      } else {
-        final result = await _pty.run(
-          'touch ${shellQuote(path)}',
-          directory: directory,
-        );
-        if (result.exitCode != 0) {
-          return FileOpsResult(
-            false,
-            error: 'Failed to create file (exit code ${result.exitCode})',
-          );
-        }
-      }
+      await client.writeFile(
+        path,
+        utf8.encode(content ?? ''),
+        directory: directory,
+      );
       return FileOpsResult(true);
-    } on FileWriteException catch (e) {
-      return FileOpsResult(false, error: e.message);
     } catch (e) {
       return FileOpsResult(false, error: e.toString());
     }
   }
 
-  Future<FileOpsResult> createDirectory(
-    String path, {
+  /// Runs [command] through `/api/shell`, or through a hidden terminal on
+  /// servers without it.
+  Future<(int, String)> _run(String command, String? directory) async {
+    if (_shellAvailable) {
+      try {
+        final r = await client.exec(command, directory: directory);
+        return (r.ok ? 0 : (r.exitCode == 0 ? -1 : r.exitCode), r.output);
+      } on OpencodeApiException catch (e) {
+        if (e.statusCode != 404) rethrow;
+        _shellAvailable = false;
+      }
+    }
+    final r = await _pty.run(command, directory: directory);
+    return (r.exitCode, r.output);
+  }
+
+  Future<FileOpsResult> _op(
+    String command,
+    String failure, {
     String? directory,
   }) async {
     try {
-      final result = await _pty.run(
+      final (code, output) = await _run(command, directory);
+      if (code == 0) return const FileOpsResult(true);
+      final detail = output.trim();
+      return FileOpsResult(
+        false,
+        error: detail.isEmpty ? '$failure (exit code $code)' : detail,
+      );
+    } catch (e) {
+      return FileOpsResult(false, error: e.toString());
+    }
+  }
+
+  Future<FileOpsResult> createDirectory(String path, {String? directory}) =>
+      _op(
         'mkdir -p ${shellQuote(path)}',
+        'Failed to create directory',
         directory: directory,
       );
-      if (result.exitCode != 0) {
-        return FileOpsResult(
-          false,
-          error: 'Failed to create directory (exit code ${result.exitCode})',
-        );
-      }
-      return FileOpsResult(true);
-    } catch (e) {
-      return FileOpsResult(false, error: e.toString());
-    }
-  }
 
-  Future<FileOpsResult> deleteFile(String path, {String? directory}) async {
-    try {
-      final result = await _pty.run(
-        'rm -f ${shellQuote(path)}',
-        directory: directory,
-      );
-      if (result.exitCode != 0) {
-        return FileOpsResult(
-          false,
-          error: 'Failed to delete file (exit code ${result.exitCode})',
-        );
-      }
-      return FileOpsResult(true);
-    } catch (e) {
-      return FileOpsResult(false, error: e.toString());
-    }
-  }
+  Future<FileOpsResult> deleteFile(String path, {String? directory}) => _op(
+    'rm -f ${shellQuote(path)}',
+    'Failed to delete file',
+    directory: directory,
+  );
 
-  Future<FileOpsResult> deleteDirectory(
-    String path, {
-    String? directory,
-  }) async {
-    try {
-      final result = await _pty.run(
+  Future<FileOpsResult> deleteDirectory(String path, {String? directory}) =>
+      _op(
         'rm -rf ${shellQuote(path)}',
+        'Failed to delete directory',
         directory: directory,
       );
-      if (result.exitCode != 0) {
-        return FileOpsResult(
-          false,
-          error: 'Failed to delete directory (exit code ${result.exitCode})',
-        );
-      }
-      return FileOpsResult(true);
-    } catch (e) {
-      return FileOpsResult(false, error: e.toString());
-    }
-  }
 
-  Future<FileOpsResult> rename(
-    String from,
-    String to, {
-    String? directory,
-  }) async {
-    try {
-      final result = await _pty.run(
+  Future<FileOpsResult> rename(String from, String to, {String? directory}) =>
+      _op(
         'mv ${shellQuote(from)} ${shellQuote(to)}',
+        'Failed to rename',
         directory: directory,
       );
-      if (result.exitCode != 0) {
-        return FileOpsResult(
-          false,
-          error: 'Failed to rename (exit code ${result.exitCode})',
-        );
-      }
-      return FileOpsResult(true);
-    } catch (e) {
-      return FileOpsResult(false, error: e.toString());
-    }
-  }
 }

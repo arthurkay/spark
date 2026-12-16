@@ -7,6 +7,7 @@ import '../../core/api/providers.dart';
 import '../../core/models/server_config.dart';
 import '../../core/models/server_connection.dart';
 import '../../shared/widgets/app_toast.dart';
+import '../../shared/widgets/no_focus_ring.dart';
 
 class ConnectionScreen extends ConsumerStatefulWidget {
   const ConnectionScreen({super.key, this.serverId});
@@ -200,45 +201,60 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
                 const Gap(24),
                 const Text('Server name').semiBold.small,
                 const Gap(6),
-                TextField(
-                  controller: _nameController,
-                  placeholder: const Text('My Server'),
-                  border: Border.all(color: Colors.transparent),
+                NoFocusRing(
+                  child: TextField(
+                    controller: _nameController,
+                    placeholder: const Text('My Server'),
+                    border: Border.all(color: Colors.transparent),
+                  ),
                 ),
                 const Gap(12),
                 const Text('Host').semiBold.small,
                 const Gap(6),
-                TextField(
-                  controller: _hostController,
-                  placeholder: const Text('127.0.0.1'),
-                  border: Border.all(color: Colors.transparent),
+                NoFocusRing(
+                  child: TextField(
+                    controller: _hostController,
+                    placeholder: const Text('127.0.0.1'),
+                    border: Border.all(color: Colors.transparent),
+                  ),
                 ),
                 const Gap(12),
                 const Text('Port').semiBold.small,
                 const Gap(6),
-                TextField(
-                  controller: _portController,
-                  placeholder: const Text('4096'),
-                  keyboardType: TextInputType.number,
-                  border: Border.all(color: Colors.transparent),
+                NoFocusRing(
+                  child: TextField(
+                    controller: _portController,
+                    placeholder: const Text('4096'),
+                    keyboardType: TextInputType.number,
+                    border: Border.all(color: Colors.transparent),
+                  ),
                 ),
                 const Gap(12),
                 const Text('Username (optional)').semiBold.small,
                 const Gap(6),
-                TextField(
-                  controller: _usernameController,
-                  placeholder: const Text('opencode'),
-                  border: Border.all(color: Colors.transparent),
+                NoFocusRing(
+                  child: TextField(
+                    controller: _usernameController,
+                    placeholder: const Text('opencode'),
+                    border: Border.all(color: Colors.transparent),
+                  ),
                 ),
                 const Gap(12),
-                const Text('Password (optional)').semiBold.small,
+                const Text('Password').semiBold.small,
                 const Gap(6),
-                TextField(
-                  controller: _passwordController,
-                  placeholder: const Text('OPENCODE_SERVER_PASSWORD'),
-                  obscureText: true,
-                  border: Border.all(color: Colors.transparent),
+                NoFocusRing(
+                  child: TextField(
+                    controller: _passwordController,
+                    placeholder: const Text('OPENCODE_SERVER_PASSWORD'),
+                    obscureText: true,
+                    border: Border.all(color: Colors.transparent),
+                  ),
                 ),
+                const Gap(6),
+                const Text(
+                  '"opencode serve" prints the password at startup, unless '
+                  'OPENCODE_SERVER_PASSWORD sets one.',
+                ).muted.xSmall,
                 const Gap(16),
                 Row(
                   children: [

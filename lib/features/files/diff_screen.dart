@@ -13,22 +13,14 @@ final _diffProvider = FutureProvider.family<List<FileDiff>, String>((
 ) async {
   final client = ref.watch(opencodeClientProvider);
   if (client == null) return [];
-  final diffs = await client.sessionDiff(sessionId);
-  if (diffs.isNotEmpty) return diffs;
-  try {
-    final messages = await client.listMessages(sessionId);
-    final assistant = messages.lastWhere(
-      (m) => m.info.role == 'assistant' && m.info.id.isNotEmpty,
-      orElse: () => throw StateError('no assistant message'),
-    );
-    final perMessage = await client.sessionDiff(
-      sessionId,
-      messageId: assistant.info.id,
-    );
-    if (perMessage.isNotEmpty) return perMessage;
-  } on OpencodeApiException catch (_) {
-  } on StateError catch (_) {}
-  return diffs;
+  final first = await client.userMessageIds(sessionId);
+  if (first.isEmpty) return [];
+  final last = await client.userMessageIds(sessionId, newestFirst: true);
+  return client.sessionDiff(
+    sessionId,
+    from: first.first,
+    to: last.isEmpty || last.first == first.first ? null : last.first,
+  );
 });
 
 class DiffScreen extends ConsumerWidget {

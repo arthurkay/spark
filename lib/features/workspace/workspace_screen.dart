@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -13,7 +15,6 @@ import '../../shared/haptics.dart';
 import '../../shared/widgets/app_toast.dart';
 import '../chat/chat_provider.dart';
 import '../chat/chat_screen.dart';
-import '../files/file_write_service.dart';
 import 'editor_pane.dart';
 import 'file_tree.dart';
 import 'quick_open.dart';
@@ -157,9 +158,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     final content = tab.buffer;
     _savingPaths.add(tab.path);
     try {
-      await PtyFileWriter(
-        client: client,
-      ).write(path: tab.path, directory: directory, content: content);
+      await client.writeFile(
+        tab.path,
+        utf8.encode(content),
+        directory: directory,
+      );
       if (!mounted) return;
       ref.read(workspaceProvider.notifier).markSaved(tab.path, content);
       if (!silent) showAppToast(context, title: 'Saved ${tab.name}');
@@ -170,7 +173,6 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         title: 'Failed to save',
         description: switch (e) {
           OpencodeApiException(:final message) => message,
-          FileWriteException(:final message) => message,
           _ => '$e',
         },
       );

@@ -5,6 +5,7 @@ import '../../core/api/providers.dart';
 import '../../core/models/file_node.dart';
 import '../../shared/haptics.dart';
 import 'workspace_providers.dart';
+import '../../shared/widgets/no_focus_ring.dart';
 
 void openQuickOpen({
   required BuildContext context,
@@ -114,14 +115,16 @@ class _QuickOpenBodyState extends ConsumerState<_QuickOpenBody> {
               ],
             ),
             const Gap(12),
-            TextField(
-              focusNode: _focusNode,
-              controller: _controller,
-              placeholder: const Text('Type a file name…'),
-              onChanged: (value) => setState(() => _query = value),
-              onSubmitted: (value) {
-                if (results.isNotEmpty) _open(results.first);
-              },
+            NoFocusRing(
+              child: TextField(
+                focusNode: _focusNode,
+                controller: _controller,
+                placeholder: const Text('Type a file name…'),
+                onChanged: (value) => setState(() => _query = value),
+                onSubmitted: (value) {
+                  if (results.isNotEmpty) _open(results.first);
+                },
+              ),
             ),
             const Gap(12),
             if (_loading)

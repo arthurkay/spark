@@ -10,6 +10,8 @@ import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/path_utils.dart';
 import 'sessions_provider.dart';
 import 'workspace_provider.dart';
+import '../../shared/widgets/no_focus_ring.dart';
+import '../../shared/widgets/leading_icon_input.dart';
 
 final _dirsProvider = FutureProvider.family<List<FileNode>, _DirQuery>((
   ref,
@@ -126,14 +128,17 @@ class _DirectoryBrowserScreenState
   Widget _buildPathBar() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-      child: TextField(
-        controller: _pathController,
-        placeholder: const Text('/path/to/directory'),
-        features: const [
-          InputFeature.leading(Icon(LucideIcons.folderOpen, size: 16)),
-        ],
-        onSubmitted: (_) => _applyTypedPath(),
-        onChanged: (_) {},
+      child: NoFocusRing(
+        child: LeadingIconInput(
+          icon: LucideIcons.folderOpen,
+          child: TextField(
+            controller: _pathController,
+            placeholder: const Text('/path/to/directory'),
+            decoration: const BoxDecoration(),
+            onSubmitted: (_) => _applyTypedPath(),
+            onChanged: (_) {},
+          ),
+        ),
       ),
     );
   }

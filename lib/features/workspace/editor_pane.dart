@@ -7,6 +7,7 @@ import 'package:shadcn_flutter/shadcn_flutter.dart';
 
 import '../../shared/widgets/code_highlight_view.dart';
 import '../../shared/widgets/themed_pdf_view.dart';
+import '../../shared/widgets/no_focus_ring.dart';
 
 class EditorPane extends StatefulWidget {
   const EditorPane({
@@ -90,10 +91,12 @@ class _EditorPaneState extends State<EditorPane> {
             Flexible(
               child: SizedBox(
                 width: 220,
-                child: TextField(
-                  controller: controller.findInputController,
-                  placeholder: const Text('Find'),
-                  border: Border.all(color: Colors.transparent),
+                child: NoFocusRing(
+                  child: TextField(
+                    controller: controller.findInputController,
+                    placeholder: const Text('Find'),
+                    border: Border.all(color: Colors.transparent),
+                  ),
                 ),
               ),
             ),

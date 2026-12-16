@@ -5,6 +5,8 @@ import '../../core/api/opencode_client.dart';
 import '../../core/api/providers.dart';
 import '../../core/models/file_node.dart';
 import 'sheet_keyboard_padding.dart';
+import 'no_focus_ring.dart';
+import 'leading_icon_input.dart';
 
 typedef ServerDirectoryPickerCallback = void Function(String path);
 
@@ -218,13 +220,16 @@ class _ServerDirectoryPickerSheetState
             ),
           ),
           const Gap(12),
-          TextField(
-            controller: _searchController,
-            placeholder: const Text('Filter directories'),
-            features: const [
-              InputFeature.leading(Icon(LucideIcons.search, size: 16)),
-            ],
-            onChanged: (v) => setState(() => _filter = v.trim()),
+          NoFocusRing(
+            child: LeadingIconInput(
+              icon: LucideIcons.search,
+              child: TextField(
+                controller: _searchController,
+                placeholder: const Text('Filter directories'),
+                decoration: const BoxDecoration(),
+                onChanged: (v) => setState(() => _filter = v.trim()),
+              ),
+            ),
           ),
           const Gap(12),
           if (_loading)

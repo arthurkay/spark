@@ -9,7 +9,7 @@ import 'app/router.dart';
 import 'app/theme.dart';
 import 'app/window_bounds.dart';
 import 'core/api/permission_provider.dart';
-import 'core/api/question_provider.dart';
+import 'core/api/form_provider.dart';
 import 'core/api/providers.dart';
 import 'core/api/session_error_provider.dart';
 import 'core/notifications/notification_service.dart';
@@ -47,7 +47,7 @@ Future<void> main() async {
     },
   );
   container.read(permissionListenerProvider);
-  container.read(questionListenerProvider);
+  container.read(formListenerProvider);
   container.read(sessionLifecycleProvider);
   container.read(sessionErrorReporterProvider);
   if (isDesktopPlatform) {
@@ -138,7 +138,7 @@ class _OpencodeCompanionAppState extends ConsumerState<OpencodeCompanionApp>
   Future<void> _drainQueue() async {
     final client = ref.read(opencodeClientProvider);
     if (client == null) return;
-    await MessageQueue().drain(client);
+    await MessageQueue.instance.drain(client);
   }
 
   @override

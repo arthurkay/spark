@@ -1,37 +1,64 @@
 class Endpoints {
   const Endpoints._();
 
-  static const health = '/global/health';
-  static const event = '/event';
-  static const session = '/session';
-  static const sessionStatus = '/session/status';
-  static const config = '/config';
-  static const configProviders = '/config/providers';
-  static const agent = '/agent';
-  static const file = '/file';
-  static const fileContent = '/file/content';
-  static const project = '/project';
-  static const projectCurrent = '/project/current';
-  static const vcs = '/vcs';
+  static const info = '/api/info';
+  static const location = '/api/location';
+  static const event = '/api/event';
+  static const session = '/api/session';
+  static const sessionActive = '/api/session/active';
+  static const config = '/api/config';
+  static const provider = '/api/provider';
+  static const model = '/api/model';
+  static const modelDefault = '/api/model/default';
+  static const agent = '/api/agent';
+  static const fsList = '/api/fs/list';
+  static const fsWrite = '/api/experimental/fs/write';
+  static const project = '/api/project';
+  static const vcs = '/api/vcs';
+  static const vcsInit = '/api/vcs/init';
+  static const permissionRequests = '/api/permission/request';
+  static const form = '/api/form';
+  static const generateText = '/api/experimental/generate/text';
 
-  static String sessionById(String id) => '/session/$id';
-  static String messages(String id) => '/session/$id/message';
-  static String promptAsync(String id) => '/session/$id/prompt_async';
-  static String abort(String id) => '/session/$id/abort';
-  static String diff(String id) => '/session/$id/diff';
-  static String sessionCompact(String id) => '/session/$id/compact';
-  static String permissionReply(String sessionId, String permissionId) =>
-      '/session/$sessionId/permissions/$permissionId';
-  static const questionList = '/question';
-  static String questionReply(String requestId) => '/question/$requestId/reply';
-  static String questionReject(String requestId) =>
-      '/question/$requestId/reject';
+  static String fsRead(String path) =>
+      '/api/fs/read/${path.split('/').where((s) => s.isNotEmpty).map(Uri.encodeComponent).join('/')}';
 
-  static String projectById(String id) => '/project/$id';
-  static const projectGitInit = '/project/git/init';
+  static String sessionById(String id) => '/api/session/$id';
+  static String messages(String id) => '/api/session/$id/message';
+  static String prompt(String id) => '/api/session/$id/prompt';
+  static String interrupt(String id) => '/api/session/$id/interrupt';
+  static String sessionModel(String id) => '/api/session/$id/model';
+  static String sessionAgent(String id) => '/api/session/$id/agent';
+  static String diff(String id) => '/api/session/$id/diff';
+  static String sessionCompact(String id) => '/api/session/$id/compact';
+  static String sessionInstruction(String id, String key) =>
+      '/api/experimental/session/$id/instructions/entries/${Uri.encodeComponent(key)}';
+  static String permissionReply(String sessionId, String requestId) =>
+      '/api/session/$sessionId/permission/$requestId/reply';
+  static String formReply(String sessionId, String formId) =>
+      '/api/session/$sessionId/form/$formId/reply';
+  static String formById(String sessionId, String formId) =>
+      '/api/session/$sessionId/form/$formId';
 
-  static const pty = '/pty';
-  static String ptyById(String id) => '/pty/$id';
-  static String ptyConnect(String id) => '/pty/$id/connect';
-  static String ptyConnectToken(String id) => '/pty/$id/connect-token';
+  static String projectById(String id) => '/api/project/$id';
+
+  static String sessionFork(String id) => '/api/session/$id/fork';
+  static String revert(String id) => '/api/session/$id/revert';
+  static String revertStage(String id) => '/api/session/$id/revert/stage';
+  static String revertCommit(String id) => '/api/session/$id/revert/commit';
+  static const shell = '/api/shell';
+  static String shellById(String id) => '/api/shell/$id';
+  static String shellOutput(String id) => '/api/shell/$id/output';
+  static const pty = '/api/pty';
+  static String ptyById(String id) => '/api/pty/$id';
+  static String ptyConnect(String id) => '/api/pty/$id/connect';
+  static String sessionTerminals(String sessionId) =>
+      '/api/experimental/session/$sessionId/terminal';
+  static String persistentPty(String id) =>
+      '/api/experimental/persistent-pty/$id';
+  static String persistentPtyConnect(String id) =>
+      '/api/experimental/persistent-pty/$id/connect';
+  static String persistentPtyConnectToken(String id) =>
+      '/api/experimental/persistent-pty/$id/connect-token';
+  static String ptyConnectToken(String id) => '/api/pty/$id/connect-token';
 }

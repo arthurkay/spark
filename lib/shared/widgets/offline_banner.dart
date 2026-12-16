@@ -19,28 +19,31 @@ class OfflineBanner extends ConsumerWidget {
     final connected = ref.watch(connectivityProvider);
     final theme = Theme.of(context);
     return IgnorePointer(
-      child: AnimatedSlide(
-        offset: connected ? const Offset(0, -1) : Offset.zero,
-        duration: Motion.base,
-        curve: Motion.standard,
-        child: Container(
-          width: double.infinity,
-          color: theme.colorScheme.muted,
-          child: SafeArea(
-            bottom: false,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 56, bottom: 3),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    LucideIcons.cloudOff,
-                    size: 11,
-                    color: theme.colorScheme.mutedForeground,
-                  ),
-                  const Gap(6),
-                  Text('Not connected — showing saved data').xSmall.muted,
-                ],
+      child: ExcludeSemantics(
+        excluding: connected,
+        child: AnimatedSlide(
+          offset: connected ? const Offset(0, -1) : Offset.zero,
+          duration: Motion.base,
+          curve: Motion.standard,
+          child: Container(
+            width: double.infinity,
+            color: theme.colorScheme.muted,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 56, bottom: 3),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      LucideIcons.cloudOff,
+                      size: 11,
+                      color: theme.colorScheme.mutedForeground,
+                    ),
+                    const Gap(6),
+                    Text('Not connected — showing saved data').xSmall.muted,
+                  ],
+                ),
               ),
             ),
           ),

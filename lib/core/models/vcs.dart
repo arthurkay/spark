@@ -4,6 +4,10 @@ class VcsInfo {
   final String branch;
 
   factory VcsInfo.fromJson(Map<String, dynamic> json) {
-    return VcsInfo(branch: (json['branch'] ?? '').toString());
+    final branch = json['branch'];
+    if (branch is Map) {
+      return VcsInfo(branch: (branch['current'] ?? '').toString());
+    }
+    return VcsInfo(branch: (branch ?? '').toString());
   }
 }

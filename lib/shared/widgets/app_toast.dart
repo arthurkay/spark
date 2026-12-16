@@ -4,6 +4,8 @@ void showAppToast(
   BuildContext context, {
   required String title,
   String? description,
+  String? actionLabel,
+  VoidCallback? onAction,
 }) {
   showToast(
     context: context,
@@ -13,9 +15,23 @@ void showAppToast(
         child: Basic(
           title: Text(title),
           subtitle: description != null ? Text(description) : null,
-          trailing: IconButton.ghost(
-            icon: const Icon(LucideIcons.x),
-            onPressed: overlay.close,
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (actionLabel != null && onAction != null)
+                GhostButton(
+                  size: ButtonSize.small,
+                  onPressed: () {
+                    overlay.close();
+                    onAction();
+                  },
+                  child: Text(actionLabel),
+                ),
+              IconButton.ghost(
+                icon: const Icon(LucideIcons.x),
+                onPressed: overlay.close,
+              ),
+            ],
           ),
         ),
       );

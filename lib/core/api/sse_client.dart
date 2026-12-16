@@ -40,7 +40,7 @@ class SseClient {
   final Duration reconnectDelay;
 
   StreamController<OpencodeEvent>? _controller;
-  StreamSubscription<List<int>>? _subscription;
+  StreamSubscription<String>? _subscription;
   Timer? _reconnectTimer;
   bool _disposed = false;
   int _reconnectAttempts = 0;
@@ -71,20 +71,23 @@ class SseClient {
       );
 
       final buffer = StringBuffer();
-      _subscription = response.data!.stream.listen(
-        (chunk) {
-          buffer.write(utf8.decode(chunk, allowMalformed: true));
-          _drain(buffer);
-        },
-        onError: (Object e) {
-          _controller?.addError(e);
-          _scheduleReconnect();
-        },
-        onDone: () {
-          _scheduleReconnect();
-        },
-        cancelOnError: false,
-      );
+      _subscription = response.data!.stream
+          .cast<List<int>>()
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(
+            (chunk) {
+              buffer.write(chunk);
+              _drain(buffer);
+            },
+            onError: (Object e) {
+              _controller?.addError(e);
+              _scheduleReconnect();
+            },
+            onDone: () {
+              _scheduleReconnect();
+            },
+            cancelOnError: false,
+          );
       _reconnectAttempts = 0;
       _controller?.add(
         const OpencodeEvent(type: 'server.reconnected', properties: {}),

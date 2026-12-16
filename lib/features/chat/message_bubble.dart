@@ -9,18 +9,16 @@ import 'package:shadcn_flutter/shadcn_flutter.dart';
 import '../../app/motion.dart';
 import '../../shared/data_uri_cache.dart';
 import '../../shared/haptics.dart';
-import '../../core/api/opencode_client.dart';
-import '../../core/api/providers.dart';
-import '../../core/api/question_provider.dart';
+import '../../core/api/form_provider.dart';
 import '../../core/models/message.dart';
-import '../../core/models/question.dart';
+import '../forms/form_sheet.dart';
 import '../../core/storage/settings_provider.dart';
-import '../sessions/workspace_provider.dart';
 import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/code_highlight_view.dart';
 import '../../shared/widgets/markdown_view.dart';
 import '../../shared/widgets/sheet_keyboard_padding.dart';
 import 'tts_provider.dart';
+import 'turn_actions.dart';
 import 'tts_equalizer.dart';
 import 'pdf_service.dart';
 import 'package:printing/printing.dart';
@@ -377,6 +375,55 @@ class MessageBubble extends StatelessWidget {
                   ],
                 ),
               ),
+              if (_isUser && message.info.sessionID != null)
+                Consumer(
+                  builder: (_, ref, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Gap(8),
+                      GhostButton(
+                        alignment: Alignment.centerLeft,
+                        onPressed: () {
+                          closeSheet(sheetContext);
+                          undoFromMessage(
+                            context,
+                            ref,
+                            sessionId: message.info.sessionID!,
+                            messageId: message.info.id,
+                          );
+                        },
+                        child: const Row(
+                          children: [
+                            Icon(LucideIcons.undo2, size: 16),
+                            Gap(10),
+                            Text('Undo from here'),
+                          ],
+                        ),
+                      ),
+                      const Gap(8),
+                      GhostButton(
+                        alignment: Alignment.centerLeft,
+                        onPressed: () {
+                          closeSheet(sheetContext);
+                          forkSession(
+                            context,
+                            ref,
+                            sessionId: message.info.sessionID!,
+                            beforeMessageId: message.info.id,
+                            draft: text,
+                          );
+                        },
+                        child: const Row(
+                          children: [
+                            Icon(LucideIcons.gitFork, size: 16),
+                            Gap(10),
+                            Text('Fork from here'),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               const Gap(8),
               Consumer(
                 builder: (context, ref, _) {
@@ -1415,68 +1462,39 @@ class _ToolChipState extends ConsumerState<_ToolChip> {
 
   void _showQuestionSheet(BuildContext context) {
     final container = ProviderScope.containerOf(context);
+    final messageID = widget.part.raw['messageID'] as String?;
+    final callID = (widget.part.raw['callID'] as String?) ?? widget.part.id;
+    final form = formForTool(
+      container.read(pendingFormsProvider),
+      messageID: messageID,
+      callID: callID,
+    );
+    if (form != null) {
+      openFormSheet(context, form);
+      return;
+    }
     final rawState = widget.part.raw['state'];
     final stateMap = rawState is Map<String, dynamic> ? rawState : null;
     final output = stateMap?['output'] as String?;
     final isCompleted =
         widget.part.state == 'completed' ||
         widget.part.state == 'error' ||
-        widget.part.state == 'timeout';
-
-    final messageID = widget.part.raw['messageID'] as String?;
-    final callID = (widget.part.raw['callID'] as String?) ?? widget.part.id;
-    final pendingQuestions = container.read(pendingQuestionsProvider);
-    final question = pendingQuestions[messageID] ?? pendingQuestions[callID];
-
-    final questions =
-        question?.questions
-            .map(
-              (q) => {
-                if (q.header != null) 'header': q.header,
-                'question': q.question,
-                'options': q.options
-                    .map(
-                      (o) => {
-                        'label': o.label,
-                        if (o.description != null) 'description': o.description,
-                      },
-                    )
-                    .toList(),
-                'multiple': q.multiple,
-                'custom': q.custom,
-              },
-            )
-            .toList() ??
-        _extractQuestions();
-
-    final requestId = question?.id ?? '';
-    final sessionID =
-        question?.sessionID ?? (widget.part.raw['sessionID'] as String?) ?? '';
-
+        widget.part.state == 'stopped';
     openSheetOverlay(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
-      builder: (sheetContext) {
-        return SheetKeyboardPadding(
-          child: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: _QuestionSheetBody(
-                questions: questions,
-                requestId: requestId,
-                sessionID: sessionID,
-                toolName: widget.part.toolName ?? 'question',
-                state: widget.part.state ?? '',
-                messageKey: messageID ?? '',
-                callKey: callID,
-                answer: isCompleted ? output : null,
-                isRunning: !isCompleted,
-              ),
-            ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: _QuestionSummary(
+            questions: _extractQuestions(),
+            answer: isCompleted ? output : null,
+            waiting: !isCompleted,
+            onClose: () => closeSheet(sheetContext),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -1605,491 +1623,70 @@ class _StatusIcon extends StatelessWidget {
   }
 }
 
-/// Assembles what gets sent for one question: the labels picked from the
-/// agent's options, plus the typed answer when "Other…" is active.
-///
-/// A blank typed answer is dropped rather than sent as an empty string — for a
-/// single-select question that leaves the answer empty, which is what gates the
-/// Submit button.
-List<String> buildQuestionAnswer({
-  required List<String> selectedLabels,
-  required bool customSelected,
-  required String customText,
-}) {
-  final trimmed = customText.trim();
-  return [...selectedLabels, if (customSelected && trimmed.isNotEmpty) trimmed];
-}
-
-class _QuestionOptionTile extends StatelessWidget {
-  const _QuestionOptionTile({
-    required this.label,
-    this.description,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final String? description;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final color = selected
-        ? theme.colorScheme.primary
-        : theme.colorScheme.border;
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: selected
-              ? theme.colorScheme.primary.withAlpha(18)
-              : theme.colorScheme.background,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: color, width: selected ? 1.5 : 1),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              selected ? LucideIcons.check : LucideIcons.circle,
-              size: 16,
-              color: selected
-                  ? theme.colorScheme.primary
-                  : theme.colorScheme.mutedForeground,
-            ),
-            const Gap(10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label).small.semiBold,
-                  if (description != null && description!.isNotEmpty) ...[
-                    const Gap(2),
-                    Text(description!).xSmall.muted,
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _QuestionSheetBody extends ConsumerStatefulWidget {
-  const _QuestionSheetBody({
+/// A question tool call with no pending form behind it: either answered, or
+/// not yet registered on the server. Shows what was asked and, when there is
+/// one, the answer.
+class _QuestionSummary extends StatelessWidget {
+  const _QuestionSummary({
     required this.questions,
-    required this.requestId,
-    required this.sessionID,
-    required this.toolName,
-    required this.state,
-    required this.messageKey,
-    required this.callKey,
-    this.answer,
-    this.isRunning = false,
+    required this.answer,
+    required this.waiting,
+    required this.onClose,
   });
 
   final List<Map<String, dynamic>> questions;
-  final String requestId;
-  final String sessionID;
-  final String toolName;
-  final String state;
-  final String messageKey;
-  final String callKey;
   final String? answer;
-  final bool isRunning;
-
-  @override
-  ConsumerState<_QuestionSheetBody> createState() => _QuestionSheetBodyState();
-}
-
-class _QuestionSheetBodyState extends ConsumerState<_QuestionSheetBody> {
-  /// Labels picked from the options the agent supplied, per question.
-  late List<List<String>> _selections;
-
-  /// Whether the typed answer is the active choice for a question, and the text
-  /// backing it. One entry per question — a shared controller can't serve a
-  /// request with more than one question.
-  late List<bool> _customSelected;
-  late List<TextEditingController> _customControllers;
-
-  @override
-  void initState() {
-    super.initState();
-    _initAnswerState();
-  }
-
-  void _initAnswerState() {
-    _selections = List.generate(widget.questions.length, (_) => <String>[]);
-    // One spare controller so a request whose questions couldn't be parsed
-    // still has somewhere to type a free-form answer.
-    _customControllers = List.generate(
-      widget.questions.isEmpty ? 1 : widget.questions.length,
-      (_) => TextEditingController(),
-    );
-    // A question that arrives with no options at all is free-form by
-    // definition, so its field shows immediately with no tile to tick.
-    _customSelected = List.generate(
-      widget.questions.length,
-      (i) => !_hasOptionsAt(i),
-    );
-  }
-
-  bool _hasOptionsAt(int qi) {
-    if (qi >= widget.questions.length) return false;
-    final options = widget.questions[qi]['options'];
-    return options is List && options.isNotEmpty;
-  }
-
-  String _customTextAt(int qi) =>
-      qi < _customControllers.length ? _customControllers[qi].text.trim() : '';
-
-  @override
-  void didUpdateWidget(_QuestionSheetBody oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.questions.length != widget.questions.length) {
-      for (final c in _customControllers) {
-        c.dispose();
-      }
-      _initAnswerState();
-    }
-  }
-
-  @override
-  void dispose() {
-    for (final c in _customControllers) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  List<String> _answerAt(int qi) => buildQuestionAnswer(
-    selectedLabels: qi < _selections.length ? _selections[qi] : const [],
-    customSelected: qi < _customSelected.length && _customSelected[qi],
-    customText: _customTextAt(qi),
-  );
-
-  bool get _canSubmit {
-    if (widget.questions.isEmpty) return _customTextAt(0).isNotEmpty;
-    for (var i = 0; i < widget.questions.length; i++) {
-      if (_answerAt(i).isEmpty) return false;
-    }
-    return true;
-  }
-
-  void _selectOption(int qi, String label) {
-    setState(() {
-      final multiple = widget.questions[qi]['multiple'] == true;
-      if (multiple) {
-        if (_selections[qi].contains(label)) {
-          _selections[qi].remove(label);
-        } else {
-          _selections[qi].add(label);
-        }
-      } else {
-        _selections[qi] = [label];
-        // Single-select: picking a supplied option replaces a typed answer.
-        _customSelected[qi] = false;
-      }
-    });
-  }
-
-  void _toggleCustom(int qi) {
-    setState(() {
-      final selecting = !_customSelected[qi];
-      _customSelected[qi] = selecting;
-      // Keep whatever was typed, so toggling off and back on doesn't lose it.
-      if (selecting && widget.questions[qi]['multiple'] != true) {
-        _selections[qi] = <String>[];
-      }
-    });
-  }
-
-  QuestionRequest? _findQuestion() {
-    final pending = ref.read(pendingQuestionsProvider);
-    return pending[widget.messageKey] ??
-        pending[widget.callKey] ??
-        pending[widget.requestId];
-  }
-
-  String? _resolveDirectory() {
-    return _findQuestion()?.directory;
-  }
-
-  String _resolveRequestId() {
-    if (widget.requestId.isNotEmpty) return widget.requestId;
-    return _findQuestion()?.id ?? '';
-  }
-
-  Future<String> _resolveRequestIdWithFetch() async {
-    final id = _resolveRequestId();
-    if (id.isNotEmpty) return id;
-    final client = ref.read(opencodeClientProvider);
-    if (client == null) return '';
-    try {
-      final requests = await client.listQuestions();
-      for (final r in requests) {
-        if (r.messageID == widget.messageKey ||
-            r.callID == widget.callKey ||
-            r.id == widget.requestId) {
-          return r.id;
-        }
-      }
-      final projects = await ref.read(projectsProvider.future);
-      for (final project in projects) {
-        if (project.isGlobal) continue;
-        try {
-          for (final r in await client.listQuestions(
-            directory: project.worktree,
-          )) {
-            if (r.messageID == widget.messageKey ||
-                r.callID == widget.callKey ||
-                r.id == widget.requestId) {
-              return r.id;
-            }
-          }
-        } on OpencodeApiException {
-          // Ignore per-project errors.
-        }
-      }
-    } catch (_) {}
-    return '';
-  }
-
-  Future<void> _submit() async {
-    if (!_canSubmit) return;
-    final requestId = await _resolveRequestIdWithFetch();
-    if (requestId.isEmpty) {
-      if (mounted) {
-        showAppToast(
-          context,
-          title: 'Question not received from server. Try again.',
-        );
-      }
-      return;
-    }
-    final client = ref.read(opencodeClientProvider);
-    final answers = widget.questions.isEmpty
-        ? [
-            [_customTextAt(0)],
-          ]
-        : [for (var i = 0; i < widget.questions.length; i++) _answerAt(i)];
-    try {
-      await client?.replyQuestion(
-        requestId: requestId,
-        answers: answers,
-        directory: _resolveDirectory(),
-      );
-      if (mounted) closeSheet(context);
-    } on OpencodeApiException catch (e) {
-      if (mounted) {
-        showAppToast(context, title: 'Failed to submit: ${e.message}');
-      }
-    }
-  }
-
-  Future<void> _reject() async {
-    final requestId = await _resolveRequestIdWithFetch();
-    if (requestId.isEmpty) {
-      if (mounted) {
-        showAppToast(
-          context,
-          title: 'Question not received from server. Try again.',
-        );
-      }
-      return;
-    }
-    final client = ref.read(opencodeClientProvider);
-    try {
-      await client?.rejectQuestion(
-        requestId: requestId,
-        directory: _resolveDirectory(),
-      );
-      if (mounted) closeSheet(context);
-    } on OpencodeApiException catch (e) {
-      if (mounted) {
-        showAppToast(context, title: 'Failed to reject: ${e.message}');
-      }
-    }
-  }
-
-  Widget _buildQuestionCard({required bool interactive}) {
-    return Card(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var qi = 0; qi < widget.questions.length; qi++)
-            _buildQuestionItem(qi, interactive: interactive),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildQuestionItem(int qi, {required bool interactive}) {
-    final q = widget.questions[qi];
-    final options = q['options'] is List ? q['options'] as List : const [];
-    final children = <Widget>[
-      if (q['header'] is String) ...[
-        Text(q['header'] as String).semiBold,
-        const Gap(4),
-      ],
-      SelectableText((q['question'] as String?) ?? ''),
-    ];
-
-    if (options.isNotEmpty) {
-      children.add(const Gap(8));
-      for (final opt in options) {
-        final label = opt is Map<String, dynamic>
-            ? (opt['label'] as String?) ?? ''
-            : opt is String
-            ? opt
-            : null;
-        if (label == null) continue;
-        children.add(
-          _QuestionOptionTile(
-            label: label,
-            description: opt is Map<String, dynamic>
-                ? opt['description'] as String?
-                : null,
-            selected: _selections[qi].contains(label),
-            onTap: interactive ? () => _selectOption(qi, label) : () {},
-          ),
-        );
-        children.add(const Gap(6));
-      }
-    }
-
-    // A typed answer is always available alongside whatever the agent offered.
-    // With no options at all the field stands on its own — there is nothing to
-    // choose between, so a tile would just be an extra tap.
-    if (interactive) {
-      if (options.isNotEmpty) {
-        children.add(
-          _QuestionOptionTile(
-            label: 'Other…',
-            description: 'Type your own answer',
-            selected: _customSelected[qi],
-            onTap: () => _toggleCustom(qi),
-          ),
-        );
-      }
-      if (_customSelected[qi]) {
-        children.add(const Gap(6));
-        children.add(
-          Padding(
-            padding: EdgeInsets.only(left: options.isNotEmpty ? 12 : 0),
-            child: TextArea(
-              controller: _customControllers[qi],
-              placeholder: const Text('Type your answer…'),
-              minLines: 1,
-              maxLines: 4,
-              // Rebuild so Submit enables as soon as there is something to send.
-              onChanged: (_) => setState(() {}),
-            ),
-          ),
-        );
-      }
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ...children,
-        if (qi != widget.questions.length - 1) const Gap(12),
-      ],
-    );
-  }
+  final bool waiting;
+  final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
-    ref.watch(pendingQuestionsProvider);
-    final resolvedId = _resolveRequestId();
-    final hasAnswer = widget.answer != null && widget.answer!.isNotEmpty;
-    final showInput = !hasAnswer && widget.isRunning;
-
+    final answer = this.answer;
     return Card(
       padding: const EdgeInsets.all(16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              const Icon(LucideIcons.circleHelp),
-              const Gap(8),
-              const Text('Question').h4,
-              const Spacer(),
-              Text(widget.state).muted.small,
-            ],
+          const Row(
+            children: [Icon(LucideIcons.circleHelp), Gap(8), Text('Question')],
           ),
           const Gap(12),
           Flexible(
             child: SingleChildScrollView(
               child: Column(
-                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (widget.questions.isNotEmpty)
-                    _buildQuestionCard(interactive: showInput)
-                  else
-                    Card(
-                      padding: const EdgeInsets.all(12),
-                      child: SelectableText(widget.toolName).mono.small,
-                    ),
-                  const Gap(12),
-                  if (hasAnswer)
+                  for (final q in questions) ...[
+                    if (q['header'] is String)
+                      Text(q['header'] as String).semiBold,
+                    SelectableText((q['question'] as String?) ?? ''),
+                    const Gap(8),
+                  ],
+                  if (answer != null && answer.isNotEmpty)
                     Card(
                       padding: const EdgeInsets.all(12),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text('Answer').muted.xSmall.semiBold,
+                          const Text('Answer').muted.xSmall.semiBold,
                           const Gap(4),
-                          SelectableText(widget.answer!).mono.small,
+                          SelectableText(answer).mono.small,
                         ],
                       ),
                     )
-                  else if (showInput && widget.questions.isEmpty)
-                    TextArea(
-                      controller: _customControllers[0],
-                      placeholder: const Text('Type your answer…'),
-                      minLines: 2,
-                      maxLines: 6,
-                      onChanged: (_) => setState(() {}),
-                    )
-                  else if (!showInput)
-                    Card(
-                      padding: const EdgeInsets.all(12),
-                      child: const Text(
-                        'This question is no longer active.',
-                      ).muted.small,
-                    ),
+                  else
+                    Text(
+                      waiting
+                          ? 'Waiting for the question to reach the server…'
+                          : 'This question is no longer active.',
+                    ).muted.small,
                 ],
               ),
             ),
           ),
           const Gap(12),
-          if (hasAnswer || !showInput)
-            OutlineButton(
-              onPressed: () => closeSheet(context),
-              child: const Text('Close'),
-            )
-          else ...[
-            PrimaryButton(
-              onPressed: _canSubmit ? _submit : null,
-              child: Text(
-                resolvedId.isNotEmpty
-                    ? 'Submit'
-                    : 'Submit (waiting for server…)',
-              ),
-            ),
-            const Gap(8),
-            DestructiveButton(onPressed: _reject, child: const Text('Reject')),
-          ],
+          OutlineButton(onPressed: onClose, child: const Text('Close')),
         ],
       ),
     );

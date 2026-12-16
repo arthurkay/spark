@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../core/models/permission.dart';
-import '../../core/models/question.dart';
+import '../../core/models/form.dart';
 
 const String _channelId = 'opencode_permission';
 const String _channelName = 'Permission requests';
@@ -90,9 +90,8 @@ class NotificationService {
         _onRouteTap?.call(route);
         return;
       }
-      final id =
-          (data['permissionID'] ?? data['questionID'] ?? data['id'] ?? '')
-              .toString();
+      final id = (data['permissionID'] ?? data['formID'] ?? data['id'] ?? '')
+          .toString();
       final sessionID = (data['sessionID'] ?? '').toString();
       if (id.isNotEmpty && sessionID.isNotEmpty) {
         _onTap?.call(id, sessionID);
@@ -143,7 +142,7 @@ class NotificationService {
     await _plugin.cancel(_permissionNotificationId);
   }
 
-  Future<void> showQuestion(QuestionRequest question) async {
+  Future<void> showForm(FormRequest form) async {
     if (!_available) return;
     final androidDetails = AndroidNotificationDetails(
       _channelId,
@@ -162,24 +161,24 @@ class NotificationService {
       android: androidDetails,
       iOS: iosDetails,
     );
-    final firstQuestion = question.questions.isNotEmpty
-        ? question.questions.first
-        : null;
-    final title = firstQuestion?.header ?? 'Question from assistant';
-    final body = firstQuestion?.question ?? 'Tap to respond.';
+    final firstField = form.fields.isNotEmpty ? form.fields.first : null;
+    final title = form.isQuestion
+        ? (firstField?.title ?? 'Question from assistant')
+        : (form.title.isNotEmpty ? form.title : 'Input needed');
+    final body =
+        (form.isQuestion ? firstField?.description : null) ??
+        firstField?.title ??
+        'Tap to respond.';
     await _plugin.show(
       _questionNotificationId,
       title,
       body,
       details,
-      payload: jsonEncode({
-        'questionID': question.id,
-        'sessionID': question.sessionID,
-      }),
+      payload: jsonEncode({'formID': form.id, 'sessionID': form.sessionID}),
     );
   }
 
-  Future<void> cancelQuestion() async {
+  Future<void> cancelForm() async {
     if (!_available) return;
     await _plugin.cancel(_questionNotificationId);
   }

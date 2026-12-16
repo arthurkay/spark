@@ -7,16 +7,14 @@ import '../../core/models/provider.dart';
 import '../../core/storage/cache_service.dart';
 import '../chat/chat_provider.dart';
 
-final configProvidersProvider = FutureProvider<Map<String, dynamic>>((
-  ref,
-) async {
+/// The server's default model, used until a session records one.
+final defaultModelProvider = FutureProvider<ModelSelection?>((ref) async {
   final client = ref.watch(opencodeClientProvider);
-  if (client == null) return {};
+  if (client == null) return null;
   try {
-    final res = await client.configProvidersRaw();
-    return res;
+    return await client.defaultModel();
   } catch (_) {
-    return {};
+    return null;
   }
 });
 
@@ -78,18 +76,7 @@ final selectedModelProvider = Provider.family<ModelSelection?, String>((
   if (override != null) return override;
   final fromLastMessage = ref.watch(currentModelSelectionProvider(sessionId));
   if (fromLastMessage != null) return fromLastMessage;
-  final defaultsAsync = ref.watch(configProvidersProvider);
-  return defaultsAsync.whenOrNull(
-    data: (config) {
-      final defaults = config['default'] as Map<String, dynamic>?;
-      if (defaults == null || defaults.isEmpty) return null;
-      final entry = defaults.entries.first;
-      final providerID = entry.key;
-      final modelID = entry.value?.toString();
-      if (modelID == null || modelID.isEmpty) return null;
-      return ModelSelection(providerID: providerID, modelID: modelID);
-    },
-  );
+  return ref.watch(defaultModelProvider).value;
 });
 
 void setSelectedModel(
@@ -102,17 +89,16 @@ void setSelectedModel(
 
 final selectedAgentProvider = StateProvider<String?>((ref) => null);
 
-final serverConfigProvider = FutureProvider<Map<String, dynamic>>((ref) async {
-  final client = ref.watch(opencodeClientProvider);
-  if (client == null) return {};
-  return client.getConfig();
-});
-
+/// The agent new sessions start with: `build` when the server has it,
+/// otherwise its first visible primary agent.
 final defaultAgentProvider = Provider<String?>((ref) {
-  final configAsync = ref.watch(serverConfigProvider);
-  return configAsync.whenOrNull(
-    data: (config) => (config['default_agent'] as String?) ?? 'build',
-  );
+  final agents = ref.watch(agentsProvider).value;
+  if (agents == null) return null;
+  final primary = agents
+      .where((a) => (a.mode == 'primary' || a.mode == 'all') && !a.hidden)
+      .toList();
+  if (primary.any((a) => a.name == 'build')) return 'build';
+  return primary.firstOrNull?.name ?? 'build';
 });
 
 final primaryAgentsProvider = Provider<AsyncValue<List<Agent>>>((ref) {

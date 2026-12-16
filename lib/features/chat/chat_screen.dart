@@ -18,6 +18,7 @@ import '../models/model_selector.dart';
 import '../models/models_provider.dart';
 import '../../app/desktop_shell.dart';
 import '../../app/motion.dart';
+import '../forms/form_sheet.dart';
 import '../permissions/permission_banner.dart';
 import '../permissions/permission_sheet.dart';
 import '../../core/models/permission.dart';
@@ -37,6 +38,8 @@ import 'chat_provider.dart';
 import 'message_bubble.dart';
 import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/chat_loading_skeleton.dart';
+import '../../shared/widgets/no_focus_ring.dart';
+import 'turn_actions.dart';
 
 const _scrollNearBottomThreshold = 120.0;
 const _scrollPauseSlop = 8.0;
@@ -191,9 +194,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         (c) => chatChromeOf(c.state, initialLoadDone: c.initialLoadDone),
       ),
     );
-    final globalBusy =
-        ref.read(sessionActivityProvider).contains(widget.sessionId);
-    final working = (chrome.working || globalBusy) &&
+    final globalBusy = ref
+        .read(sessionActivityProvider)
+        .contains(widget.sessionId);
+    final working =
+        (chrome.working || globalBusy) &&
         !ref.read(chatControllerProvider(widget.sessionId).notifier).aborting;
     if (working && !_workingAnimController.isAnimating) {
       _workingAnimController.repeat();
@@ -209,9 +214,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           (c) => chatChromeOf(c.state, initialLoadDone: c.initialLoadDone),
         ),
         (prev, next) {
-          final globalBusy =
-              ref.read(sessionActivityProvider).contains(widget.sessionId);
-          final working = (next.working || globalBusy) &&
+          final globalBusy = ref
+              .read(sessionActivityProvider)
+              .contains(widget.sessionId);
+          final working =
+              (next.working || globalBusy) &&
               !ref
                   .read(chatControllerProvider(widget.sessionId).notifier)
                   .aborting;
@@ -234,7 +241,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ),
         );
         final globalBusy = next.contains(widget.sessionId);
-        final working = (chrome.working || globalBusy) &&
+        final working =
+            (chrome.working || globalBusy) &&
             !ref
                 .read(chatControllerProvider(widget.sessionId).notifier)
                 .aborting;
@@ -296,7 +304,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void _onScroll() {
     if (!_scrollController.hasClients) return;
     final position = _scrollController.position;
-    final scrolledUp = _lastScrollPosition != null &&
+    final scrolledUp =
+        _lastScrollPosition != null &&
         position.pixels < _lastScrollPosition! - 2;
     _lastScrollPosition = position.pixels;
     if (scrolledUp) {
@@ -360,11 +369,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  static String _draftKey(String sessionId) => 'draft_$sessionId';
-
   Future<void> _loadDraft() async {
     final prefs = await SharedPreferences.getInstance();
-    final draft = prefs.getString(_draftKey(widget.sessionId));
+    final draft = prefs.getString(chatDraftKey(widget.sessionId));
     if (draft != null && draft.isNotEmpty) {
       _composerController.text = draft;
     }
@@ -374,15 +381,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final text = _composerController.text;
     final prefs = await SharedPreferences.getInstance();
     if (text.trim().isEmpty) {
-      await prefs.remove(_draftKey(widget.sessionId));
+      await prefs.remove(chatDraftKey(widget.sessionId));
     } else {
-      await prefs.setString(_draftKey(widget.sessionId), text);
+      await prefs.setString(chatDraftKey(widget.sessionId), text);
     }
   }
 
   Future<void> _clearDraft() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_draftKey(widget.sessionId));
+    await prefs.remove(chatDraftKey(widget.sessionId));
   }
 
   void _saveScrollPosition() {
@@ -483,12 +490,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     void next() => _pinFrame(
-          generation: generation,
-          finishRestore: finishRestore,
-          requireLoaded: requireLoaded,
-          remaining: remaining - 1,
-          stableNeeded: stableNeeded,
-        );
+      generation: generation,
+      finishRestore: finishRestore,
+      requireLoaded: requireLoaded,
+      remaining: remaining - 1,
+      stableNeeded: stableNeeded,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || generation != _pinGeneration) return;
       if (!_scrollController.hasClients) {
@@ -672,8 +679,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       'css' ||
       'scss' ||
       'sql' ||
-      'csv' =>
-        'text/plain',
+      'csv' => 'text/plain',
       _ => 'application/octet-stream',
     };
   }
@@ -698,6 +704,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         .read(chatControllerProvider(widget.sessionId).notifier)
         .send(text, model: model, agent: agent, attachments: attachments);
     _scrollToBottom(animate: false);
+  }
+
+  /// Turns auto-allow on or off for this session only. Turning it on also
+  /// answers this session's requests that are already waiting.
+  void _setAutoAllow(WidgetRef ref, bool enabled) {
+    ref
+        .read(autoApproveSessionsProvider.notifier)
+        .set(widget.sessionId, enabled);
+    if (!enabled) return;
+    ref
+        .read(permissionListenerProvider.notifier)
+        .approveSession(widget.sessionId);
   }
 
   void _showChatMenu(BuildContext context, WidgetRef ref) {
@@ -767,6 +785,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               OutlineButton(
                 onPressed: () {
                   closeSheet(sheetContext);
+                  forkSession(context, ref, sessionId: widget.sessionId);
+                },
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.gitFork, size: 16),
+                    Gap(10),
+                    Text('Fork session'),
+                  ],
+                ),
+              ),
+              const Gap(8),
+              OutlineButton(
+                onPressed: () {
+                  closeSheet(sheetContext);
                   openModelPicker(
                     context: context,
                     ref: ref,
@@ -805,24 +837,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               ),
               const Gap(16),
               OutlineButton(
-                onPressed: () {
-                  final current = ref.read(autoApprovePermissionsProvider);
-                  ref
-                      .read(autoApprovePermissionsProvider.notifier)
-                      .setValue(!current);
-                  if (!current) {
-                    ref.read(pendingPermissionsProvider.notifier).state =
-                        const {};
-                    NotificationService.instance.cancelPermission();
-                  }
-                },
+                onPressed: () => _setAutoAllow(
+                  ref,
+                  !ref
+                      .read(autoApproveSessionsProvider)
+                      .contains(widget.sessionId),
+                ),
                 child: Row(
                   children: [
                     const Icon(LucideIcons.zap, size: 16),
                     const Gap(10),
-                    const Expanded(child: Text('Auto-allow permissions')),
+                    const Expanded(
+                      child: Text('Auto-allow permissions in this session'),
+                    ),
                     Switch(
-                      value: ref.watch(autoApprovePermissionsProvider),
+                      value: ref
+                          .watch(autoApproveSessionsProvider)
+                          .contains(widget.sessionId),
                       onChanged: null,
                     ),
                   ],
@@ -865,13 +896,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _isAnimatingScroll = true;
     _scrollController
         .animateTo(
-      pos.maxScrollExtent,
-      duration: const Duration(milliseconds: 120),
-      curve: Curves.easeOut,
-    )
+          pos.maxScrollExtent,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+        )
         .whenComplete(() {
-      _isAnimatingScroll = false;
-    });
+          _isAnimatingScroll = false;
+        });
   }
 
   Widget _followPill({required FollowUiState state, required double bottom}) {
@@ -899,11 +930,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             mainAxisSize: MainAxisSize.min,
             children: [
               if (paused)
-                Icon(
-                  LucideIcons.arrowDown,
-                  size: 14,
-                  color: scheme.foreground,
-                )
+                Icon(LucideIcons.arrowDown, size: 14, color: scheme.foreground)
               else
                 Container(
                   width: 8,
@@ -946,8 +973,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final currentModel = ref.watch(currentModelProvider(widget.sessionId));
     final selectedModel = ref.watch(selectedModelProvider(widget.sessionId));
     final currentAgent = ref.watch(currentModeProvider(widget.sessionId));
-    final globalBusy =
-        ref.watch(sessionActivityProvider).contains(widget.sessionId);
+    final globalBusy = ref
+        .watch(sessionActivityProvider)
+        .contains(widget.sessionId);
     final working = (chrome.working || globalBusy) && !controller.aborting;
     if (shouldSyncWorkingVisuals(
       previous: _lastBuiltWorking,
@@ -984,7 +1012,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     ];
 
     final wide = MediaQuery.sizeOf(context).width >= desktopBreakpoint;
-    final autoAllow = ref.watch(autoApprovePermissionsProvider);
+    final autoAllow = ref
+        .watch(autoApproveSessionsProvider)
+        .contains(widget.sessionId);
     final canPop = context.canPop();
 
     return Scaffold(
@@ -1094,7 +1124,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               ),
               IconButton.ghost(
                 icon: Tooltip(
-                  tooltip: (_) => const Text('Auto-allow permissions'),
+                  tooltip: (_) =>
+                      const Text('Auto-allow permissions in this session'),
                   child: Icon(
                     LucideIcons.zap,
                     color: autoAllow
@@ -1102,16 +1133,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         : null,
                   ),
                 ),
-                onPressed: () {
-                  ref
-                      .read(autoApprovePermissionsProvider.notifier)
-                      .setValue(!autoAllow);
-                  if (!autoAllow) {
-                    ref.read(pendingPermissionsProvider.notifier).state =
-                        const {};
-                    NotificationService.instance.cancelPermission();
-                  }
-                },
+                onPressed: () => _setAutoAllow(ref, !autoAllow),
               ),
               const Gap(4),
             ],
@@ -1175,6 +1197,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     const PermissionBanner(),
+                    FormBanner(sessionId: widget.sessionId),
+                    UndoBanner(sessionId: widget.sessionId),
                     _Composer(
                       sessionId: widget.sessionId,
                       controller: _composerController,
@@ -1224,8 +1248,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Widget _buildWorkingIndicator() {
     final pending = ref.watch(pendingPermissionsProvider);
-    final sessionPerms =
-        pending.values.where((p) => p.sessionID == widget.sessionId).toList();
+    final sessionPerms = pending.values
+        .where((p) => p.sessionID == widget.sessionId)
+        .toList();
     if (sessionPerms.isNotEmpty) {
       final perm = sessionPerms.first;
       return GestureDetector(
@@ -1248,7 +1273,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     sessionId: perm.sessionID,
                     permissionId: perm.id,
                     reply: response,
-                    directory: perm.directory,
                   )
                   .catchError((_) {});
             },
@@ -1365,7 +1389,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         chrome.loadingOlder || (chrome.hasMoreOlder && visible.isNotEmpty);
     final showAwaitingReply =
         chrome.awaitingReply && visible.isNotEmpty && !working;
-    final itemCount = visible.length +
+    final itemCount =
+        visible.length +
         (hasHeader ? 1 : 0) +
         (working ? 1 : 0) +
         (showAwaitingReply ? 1 : 0);
@@ -1383,10 +1408,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ),
       );
     }
-    final controller = ref.read(
-      chatControllerProvider(widget.sessionId).notifier,
-    );
-    final messages = controller.state.messages;
     // While the initial scroll restore is still pinning to the bottom, keep
     // the list laid out but invisible behind the skeleton: presenting even
     // one frame of the top of a half-loaded transcript reads as "opened at
@@ -1405,8 +1426,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 constraints: BoxConstraints(
                   maxWidth:
                       MediaQuery.sizeOf(context).width >= desktopBreakpoint
-                          ? 960
-                          : 760,
+                      ? 960
+                      : 760,
                 ),
                 child: ListView.separated(
                   controller: _scrollController,
@@ -1429,12 +1450,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       return _buildAwaitingReplyDivider();
                     }
                     final msgId = visible[messageIndex];
-                    final msg = messages.firstWhere(
-                      (m) => m.info.id == msgId,
-                      orElse: () => messages.last,
-                    );
                     return RepaintBoundary(
-                      child: MessageBubble(key: ValueKey(msgId), message: msg),
+                      key: ValueKey(msgId),
+                      child: _MessageBubbleSlot(
+                        sessionId: widget.sessionId,
+                        messageId: msgId,
+                      ),
                     );
                   },
                 ),
@@ -1501,6 +1522,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ),
       ],
     );
+  }
+}
+
+/// Subscribes to one message and renders its bubble.
+///
+/// This is the unit of rebuild during streaming: it watches
+/// [chatMessageProvider] for a single id, so a delta applied to the tail
+/// message rebuilds this slot alone — not the screen, nor any other bubble.
+class _MessageBubbleSlot extends ConsumerWidget {
+  const _MessageBubbleSlot({required this.sessionId, required this.messageId});
+
+  final String sessionId;
+  final String messageId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final message = ref.watch(
+      chatMessageProvider(ChatMessageRef(sessionId, messageId)),
+    );
+    if (message == null) return const SizedBox.shrink();
+    return MessageBubble(message: message);
   }
 }
 
@@ -1887,19 +1929,21 @@ class _ComposerState extends ConsumerState<_Composer> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      TextField(
-                        controller: widget.controller,
-                        focusNode: _composerFocus,
-                        placeholder: Text(
-                          widget.working
-                              ? 'Queue a message...'
-                              : 'Message SparkCode...',
+                      NoFocusRing(
+                        child: TextField(
+                          controller: widget.controller,
+                          focusNode: _composerFocus,
+                          placeholder: Text(
+                            widget.working
+                                ? 'Queue a message...'
+                                : 'Message SparkCode...',
+                          ),
+                          border: Border.all(color: Colors.transparent),
+                          borderRadius: BorderRadius.zero,
+                          maxLines: 5,
+                          minLines: 2,
+                          onSubmitted: (_) => widget.onSend(),
                         ),
-                        border: Border.all(color: Colors.transparent),
-                        borderRadius: BorderRadius.zero,
-                        maxLines: 5,
-                        minLines: 2,
-                        onSubmitted: (_) => widget.onSend(),
                       ),
                       Row(
                         children: [
@@ -1972,9 +2016,9 @@ class _ComposerState extends ConsumerState<_Composer> {
                                         context,
                                       ).colorScheme.primary.withAlpha(30)
                                     : Theme.of(context)
-                                        .colorScheme
-                                        .mutedForeground
-                                        .withAlpha(20),
+                                          .colorScheme
+                                          .mutedForeground
+                                          .withAlpha(20),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Row(

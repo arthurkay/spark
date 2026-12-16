@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:developer' as developer;
 
 import 'package:flutter/foundation.dart';
@@ -10,13 +9,16 @@ import '../../core/api/connectivity_provider.dart';
 import '../../core/api/opencode_client.dart';
 import '../../core/api/providers.dart';
 import '../../core/api/sse_client.dart';
+import '../../core/models/message_id.dart';
 import '../../core/models/attachment.dart';
 import '../../core/models/message.dart';
 import '../../core/models/provider.dart';
+import '../../core/models/session.dart';
 import '../../core/storage/cache_service.dart';
 import '../../core/storage/message_queue.dart';
 import '../../core/storage/settings_store.dart';
 import '../../shared/chunked_async.dart';
+import '../sessions/sessions_provider.dart';
 import 'tts_provider.dart';
 
 /// The chat screen currently on screen, if any.
@@ -122,6 +124,7 @@ class ChatState {
     this.retryAction,
     this.retryNext,
     this.awaitingReply = false,
+    this.revertMessageId,
   });
 
   final List<MessageWithParts> messages;
@@ -137,6 +140,9 @@ class ChatState {
   final String? retryMessage;
   final RetryAction? retryAction;
   final int? retryNext;
+
+  /// Start of a staged undo: this message and everything after it are hidden.
+  final String? revertMessageId;
 
   ChatState copyWith({
     List<MessageWithParts>? messages,
@@ -154,6 +160,8 @@ class ChatState {
     RetryAction? retryAction,
     int? retryNext,
     bool? awaitingReply,
+    String? revertMessageId,
+    bool clearRevert = false,
   }) {
     return ChatState(
       messages: messages ?? this.messages,
@@ -169,44 +177,62 @@ class ChatState {
       retryMessage: clearRetry ? null : (retryMessage ?? this.retryMessage),
       retryAction: clearRetry ? null : (retryAction ?? this.retryAction),
       retryNext: clearRetry ? null : (retryNext ?? this.retryNext),
+      revertMessageId: clearRevert
+          ? null
+          : (revertMessageId ?? this.revertMessageId),
     );
   }
 }
 
+/// The last item that says something about the conversation's progress: a
+/// user or assistant turn, or the `idle` marker v2 writes when a turn ends.
+/// Model/agent switches and other bookkeeping items are skipped.
+MessageInfo? lastTurnItem(List<MessageWithParts> messages) {
+  for (var i = messages.length - 1; i >= 0; i--) {
+    final info = messages[i].info;
+    if (info.isTurn || info.role == 'idle') return info;
+  }
+  return null;
+}
+
 /// Whether the tail of [messages] is a turn the model is still generating.
 ///
-/// Busy only while the model is actively generating at the tail of the
-/// conversation. Two things are deliberately *not* working:
-///
-/// * a stale incomplete assistant message that another message follows — e.g.
-///   the server restarted mid-turn;
-/// * an assistant message carrying an `error`. The server does not stamp
-///   `time.completed` when a turn dies, so running out of output tokens
-///   (`MessageOutputLengthError`) or overflowing the context
-///   (`ContextOverflowError`) used to pin the session to "working" forever. The
-///   live `session.error` event cleared it, but every later reload recomputed it
-///   straight back to true.
+/// Busy only while an assistant message at the tail is unfinished. A turn that
+/// ended — an `idle` marker, an error, a completion stamp — is not working, nor
+/// is an incomplete assistant message another turn follows.
 bool isTailGenerating(List<MessageWithParts> messages) {
-  if (messages.isEmpty) return false;
-  final info = messages.last.info;
-  if (info.role != 'assistant') return false;
+  final info = lastTurnItem(messages);
+  if (info == null || info.role != 'assistant') return false;
   if (info.hasError) return false;
   return info.timeCompleted == null;
 }
 
-/// Whether two messages have identical content (parts text, type, state).
+/// Whether two messages have identical content (parts text, type, state, and
+/// the message's own completion/error state).
 ///
 /// Used by `_mergeTail` to decide whether a server-fetched message is the
 /// same object we already hold (reuse for identity equality / one-bubble
 /// rebuilds) or has been updated and must replace the cached version.
 @visibleForTesting
 bool sameMessages(MessageWithParts a, MessageWithParts b) {
+  if (a.info.timeCompleted != b.info.timeCompleted ||
+      a.info.hasError != b.info.hasError ||
+      a.info.finish != b.info.finish) {
+    return false;
+  }
   if (a.parts.length != b.parts.length) return false;
   for (var i = 0; i < a.parts.length; i++) {
-    if (a.parts[i].text != b.parts[i].text ||
-        a.parts[i].type != b.parts[i].type ||
-        a.parts[i].state != b.parts[i].state) {
+    final pa = a.parts[i];
+    final pb = b.parts[i];
+    if (pa.text != pb.text || pa.type != pb.type || pa.state != pb.state) {
       return false;
+    }
+    if (pa.type == 'tool') {
+      final sa = pa.raw['state'];
+      final sb = pb.raw['state'];
+      final oa = sa is Map ? sa['output'] : null;
+      final ob = sb is Map ? sb['output'] : null;
+      if (oa != ob) return false;
     }
   }
   return true;
@@ -214,16 +240,18 @@ bool sameMessages(MessageWithParts a, MessageWithParts b) {
 
 /// The working-state logic extracted for testability.
 ///
-/// `ChatController._computeWorking` delegates to this once the two local
-/// flags (`_aborting`, `_optimisticBusy`) are accounted for.
+/// [running] is the server's word that the session's agent loop is executing
+/// (`session.execution.*` events, `GET /api/session/active`); it covers the
+/// gaps between steps, when no assistant message is open.
 @visibleForTesting
 bool computeWorkingState({
   required bool aborting,
   required bool optimisticBusy,
   required List<MessageWithParts> messages,
+  bool running = false,
 }) {
   if (aborting) return false;
-  if (optimisticBusy) return true;
+  if (optimisticBusy || running) return true;
   return isTailGenerating(messages);
 }
 
@@ -231,22 +259,41 @@ bool computeWorkingState({
 /// evidence that clears a sticky banner left by an earlier failure.
 @visibleForTesting
 bool tailSucceeded(List<MessageWithParts> messages) {
-  if (messages.isEmpty) return false;
-  final info = messages.last.info;
+  final info = lastTurnItem(messages);
+  if (info == null) return false;
+  if (info.role == 'idle') return info.outcome == 'succeeded';
   return info.role == 'assistant' &&
       !info.hasError &&
-      info.timeCompleted != null;
+      info.timeCompleted != null &&
+      info.finish != 'tool-calls';
+}
+
+/// The failed turn at the tail worth explaining in the banner, if any. A
+/// user-initiated stop is terminal but not an error.
+MessageInfo? tailErrorInfo(List<MessageWithParts> messages) {
+  final info = lastTurnItem(messages);
+  if (info == null || !info.hasError || info.wasAborted) return null;
+  if (info.role == 'assistant') return info;
+  if (info.role == 'idle' && info.outcome == 'failed') {
+    for (var i = messages.length - 1; i >= 0; i--) {
+      final m = messages[i].info;
+      if (m.role == 'user') break;
+      if (m.role == 'assistant' && m.hasError) {
+        return m.wasAborted ? null : m;
+      }
+    }
+    return info;
+  }
+  return null;
 }
 
 /// How a fresh [ChatController.load] should leave the error banner.
 ///
-/// Priority: a structured error on the tail message beats everything (it is
+/// Priority: a structured error on the tail turn beats everything (it is
 /// durable server state); a successful tail clears. Otherwise a *sticky*
-/// error — set by a live `session.error` event or a failed send — must
-/// survive the load, even when the tail carries nothing: a model-rejected
-/// prompt can fail before any assistant message exists, and clearing on that
-/// load is exactly how these errors used to vanish. With neither, the banner
-/// clears.
+/// error — set by a live failure event or a failed send — must survive the
+/// load, even when the tail carries nothing: a model-rejected prompt can fail
+/// before any assistant message exists. With neither, the banner clears.
 @visibleForTesting
 ({String? error, String? errorType, int? statusCode, bool clear})
 resolveBannerOnLoad({
@@ -256,13 +303,7 @@ resolveBannerOnLoad({
   required String? currentErrorType,
   required int? currentStatusCode,
 }) {
-  MessageInfo? tail;
-  if (messages.isNotEmpty) {
-    final info = messages.last.info;
-    if (info.role == 'assistant' && info.hasError && !info.wasAborted) {
-      tail = info;
-    }
-  }
+  final tail = tailErrorInfo(messages);
   if (tail != null) {
     return (
       error: tail.errorMessage,
@@ -305,10 +346,9 @@ List<MessageWithParts> frozenTail(
   if (tail.info.role != 'assistant') return messages;
   final info = tail.info.timeCompleted != null
       ? tail.info
-      : MessageInfo.fromJson({
-          ...tail.info.toJson(),
-          'time': {...?tail.info.time, 'completed': completedAt},
-        });
+      : tail.info.copyWith(
+          time: {...?tail.info.time, 'completed': completedAt},
+        );
   // 'stopped' is not a server status, so it falls through the tool badge's
   // switch to a muted label — which is what a tool cut off mid-run was.
   final parts = [
@@ -338,32 +378,45 @@ class ChatController extends ChangeNotifier {
   final Ref ref;
   final String sessionId;
   Timer? _reloadTimer;
-  // Separate from _reloadTimer: a pending part-apply and a pending full
-  // reload used to share one timer and cancel each other, dropping updates.
-  Timer? _partApplyTimer;
+  Timer? _deltaFlushTimer;
   Timer? _pollTimer;
-  Timer? _deltaThrottleTimer;
   Timer? _stuckTimer;
   Timer? _abortTimer;
   final List<Timer> _settlingTimers = [];
-  Map<String, dynamic>? _pendingPartJson;
+
+  /// Streamed text not yet painted, keyed by part id. Deltas arrive per token;
+  /// they are coalesced and applied at most once per [_deltaFlushInterval].
+  final Map<String, ({String messageId, String kind, StringBuffer text})>
+  _pendingDeltas = {};
+  static const Duration _deltaFlushInterval = Duration(milliseconds: 50);
+
   bool _paused = false;
   bool _aborting = false;
   bool _optimisticBusy = false;
+
+  /// The server's word that this session's agent loop is executing.
+  bool _running = false;
+  DateTime? _sentAt;
   bool _stuck = false;
   bool _stickyError = false;
   DateTime? _awaitingReplyAt;
+
+  /// Whether the rabbit-hole instruction is currently installed on the
+  /// session; null until this controller first sets it.
+  bool? _appliedRabbitHole;
 
   bool get aborting => _aborting;
   DateTime? _lastSseActivity;
   DateTime? _lastContentChange;
   Map<String, int> _messageIndex = {};
   String? _lastCacheKey;
+  String? _olderCursor;
 
   static const Duration _stuckThreshold = Duration(seconds: 60);
   static const Duration _contentIdleThreshold = Duration(minutes: 5);
   static const Duration _stuckCheckInterval = Duration(seconds: 10);
   static const Duration _replyStartThreshold = Duration(seconds: 20);
+  static const String _rabbitHoleKey = 'spark-rabbit-hole';
 
   static const int initialLimit = 40;
   static const int olderChunkSize = 40;
@@ -388,11 +441,17 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
   }
 
+  MessageWithParts? messageById(String id) {
+    final index = _messageIndex[id];
+    final messages = _state.messages;
+    if (index == null || index >= messages.length) return null;
+    final m = messages[index];
+    return m.info.id == id ? m : null;
+  }
+
   OpencodeClient? get _client => ref.read(opencodeClientProvider);
 
   String get _cacheKey => 'messages/$sessionId.json';
-
-  final MessageQueue _messageQueue = MessageQueue();
 
   /// Renders the cached transcript before the first network round-trip.
   ///
@@ -408,6 +467,7 @@ class ChatController extends ChangeNotifier {
     if (cached == null || state.messages.isNotEmpty || !state.loading) return;
     final messages = await parseMessagesFromCache(cached);
     if (messages.isEmpty) return;
+    _rebuildMessageIndex(messages);
     state = state.copyWith(messages: messages, loading: false, working: false);
     final items = cached['items'] as List<dynamic>? ?? [];
     if (items.length > _cacheLimit) {
@@ -473,6 +533,7 @@ class ChatController extends ChangeNotifier {
     if (since >= _stuckThreshold) {
       _stuck = true;
       _optimisticBusy = false;
+      _running = false;
       _clearAbort();
       state = state.copyWith(
         working: false,
@@ -487,6 +548,7 @@ class ChatController extends ChangeNotifier {
     if (contentIdle >= _contentIdleThreshold && state.working) {
       _stuck = true;
       _optimisticBusy = false;
+      _running = false;
       _clearAbort();
       state = state.copyWith(
         working: false,
@@ -509,6 +571,83 @@ class ChatController extends ChangeNotifier {
     );
   }
 
+  /// Whether the server currently runs this session, or null when it couldn't
+  /// be asked.
+  Future<bool?> _fetchRunning(OpencodeClient client) async {
+    try {
+      final active = await client.activeSessions();
+      return active.contains(sessionId);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The session's staged-undo boundary, as a one-field record so "no undo"
+  /// (`(null,)`) differs from "couldn't tell" (`null`, keep the current one).
+  Future<(String?,)?> _fetchRevert(OpencodeClient client) async {
+    try {
+      final session = await client.getSession(sessionId);
+      return session == null ? null : (session.revertMessageId,);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Undoes [messageId] and everything after it, restoring the files those
+  /// turns changed. Returns an error message, or null on success.
+  Future<String?> undoFrom(String messageId) async {
+    final client = _client;
+    if (client == null) return 'Not connected';
+    try {
+      await client.stageRevert(sessionId, messageId);
+      state = state.copyWith(revertMessageId: messageId);
+      return null;
+    } on OpencodeApiException catch (e) {
+      return e.statusCode == 409
+          ? 'Wait for the current turn to finish, or stop it first.'
+          : e.message;
+    }
+  }
+
+  /// Brings back what [undoFrom] hid, files included.
+  Future<String?> redo() async {
+    final client = _client;
+    if (client == null) return 'Not connected';
+    try {
+      await client.clearRevert(sessionId);
+      state = state.copyWith(clearRevert: true);
+      return null;
+    } on OpencodeApiException catch (e) {
+      return e.message;
+    }
+  }
+
+  /// Deletes what [undoFrom] hid, for good.
+  Future<String?> discardUndone() async {
+    final client = _client;
+    if (client == null) return 'Not connected';
+    try {
+      await client.commitRevert(sessionId);
+      state = state.copyWith(clearRevert: true);
+      await load();
+      return null;
+    } on OpencodeApiException catch (e) {
+      return e.message;
+    }
+  }
+
+  /// A new session with this one's history: everything before [before], or
+  /// all of it.
+  Future<Session> fork({String? before}) async {
+    final client = _client;
+    if (client == null) {
+      throw OpencodeApiException('Not connected');
+    }
+    final forked = await client.forkSession(sessionId, before: before);
+    ref.read(sessionsRefreshProvider.notifier).state++;
+    return forked;
+  }
+
   Future<void> load() async {
     final client = _client;
     if (client == null) {
@@ -518,13 +657,37 @@ class ChatController extends ChangeNotifier {
     }
     try {
       final window = _tailWindow;
-      final fetched = await client.listMessages(sessionId, limit: window);
+      final results = await Future.wait<Object?>([
+        client.listMessages(sessionId, limit: window),
+        _fetchRunning(client),
+        _fetchRevert(client),
+      ]);
+      final page = results[0] as MessagePage;
+      final running = results[1] as bool?;
+      final revert = results[2] as (String?,)?;
+      _flushDeltas(notify: false);
+      if (_olderCursor == null || window == initialLimit) {
+        _olderCursor = page.olderCursor;
+      }
+      final fetched = page.messages;
       final merged = _aborting
           ? frozenTail(
               _mergeTail(fetched),
               DateTime.now().millisecondsSinceEpoch,
             )
           : _mergeTail(fetched);
+      if (running != null) {
+        _running = running;
+        final tail = lastTurnItem(merged);
+        final sentAt = _sentAt?.millisecondsSinceEpoch;
+        if (!running &&
+            tail != null &&
+            tail.role == 'idle' &&
+            sentAt != null &&
+            (tail.timeCreated ?? 0) >= sentAt) {
+          _optimisticBusy = false;
+        }
+      }
       final working = _computeWorking(merged);
       if (!working) _stuck = false;
       if (merged.isNotEmpty && merged != state.messages) {
@@ -538,20 +701,20 @@ class ChatController extends ChangeNotifier {
         currentErrorType: state.errorType,
         currentStatusCode: state.statusCode,
       );
-      if (_tailErrorInfo(merged) != null) {
+      final lastTurn = lastTurnItem(merged);
+      final replied = lastTurn != null && lastTurn.role != 'user';
+      if (tailErrorInfo(merged) != null) {
         _stickyError = true;
         _awaitingReplyAt = null;
       } else if (tailSucceeded(merged)) {
         _stickyError = false;
         _awaitingReplyAt = null;
-      } else if (merged.isNotEmpty && merged.last.info.role == 'assistant') {
+      } else if (replied) {
         _awaitingReplyAt = null;
       } else if (banner.clear) {
         _stickyError = false;
       }
-      final clearAwaitingReply =
-          working ||
-          (merged.isNotEmpty && merged.last.info.role == 'assistant');
+      final clearAwaitingReply = working || replied;
       state = state.copyWith(
         messages: merged,
         loading: false,
@@ -560,7 +723,10 @@ class ChatController extends ChangeNotifier {
         errorType: banner.errorType,
         statusCode: banner.statusCode,
         working: working,
+        hasMoreOlder: _olderCursor != null,
         awaitingReply: clearAwaitingReply ? false : state.awaitingReply,
+        revertMessageId: revert?.$1,
+        clearRevert: revert != null && revert.$1 == null,
       );
       final cacheKey = merged.isEmpty
           ? ''
@@ -570,8 +736,12 @@ class ChatController extends ChangeNotifier {
         final toCache = merged.length > _cacheLimit
             ? merged.sublist(merged.length - _cacheLimit)
             : merged;
-        final jsonItems = await chunkedMap(toCache, (m) => m.toJson());
-        await CacheService.instance.write(_cacheKey, {'items': jsonItems});
+        try {
+          final jsonItems = await chunkedMap(toCache, (m) => m.toJson());
+          await CacheService.instance.write(_cacheKey, {'items': jsonItems});
+        } catch (_) {
+          _lastCacheKey = null;
+        }
       }
     } on OpencodeApiException catch (e) {
       // Stale transcript already on screen (the cache hydrate ran before the
@@ -599,39 +769,43 @@ class ChatController extends ChangeNotifier {
   Future<void> loadOlder() async {
     if (_loadingOlder || !state.hasMoreOlder || state.loading) return;
     final client = _client;
+    final cursor = _olderCursor;
     if (client == null) return;
+    if (cursor == null) {
+      state = state.copyWith(hasMoreOlder: false);
+      return;
+    }
     _loadingOlder = true;
     state = state.copyWith(loadingOlder: true);
     try {
-      final oldestId = state.messages.isNotEmpty
-          ? state.messages.first.info.id
-          : null;
-      final fetched = await client.listMessages(
+      final page = await client.listMessages(
         sessionId,
         limit: olderChunkSize,
-        before: oldestId,
+        cursor: cursor,
       );
       final existingIds = {for (final m in state.messages) m.info.id};
-      final newOnes = fetched
+      final newOnes = page.messages
           .where((m) => !existingIds.contains(m.info.id))
           .toList();
+      _olderCursor = page.olderCursor;
       if (newOnes.isEmpty) {
-        state = state.copyWith(loadingOlder: false, hasMoreOlder: false);
+        state = state.copyWith(
+          loadingOlder: false,
+          hasMoreOlder: _olderCursor != null,
+        );
         return;
       }
       _tailWindow += newOnes.length;
       final merged = [...newOnes, ...state.messages];
-      final working = _computeWorking(merged);
-      ref.read(sessionActivityProvider.notifier).setBusy(sessionId, working);
+      _rebuildMessageIndex(merged);
       state = state.copyWith(
         messages: merged,
         loadingOlder: false,
-        hasMoreOlder: newOnes.length >= olderChunkSize,
-        working: working,
+        hasMoreOlder: _olderCursor != null,
       );
     } on OpencodeApiException catch (e) {
-      _loadingOlder = false;
       if (e.statusCode == 400) {
+        _olderCursor = null;
         state = state.copyWith(loadingOlder: false, hasMoreOlder: false);
       } else {
         state = state.copyWith(loadingOlder: false, error: e.message);
@@ -647,11 +821,23 @@ class ChatController extends ChangeNotifier {
       _tailWindow = incoming.length > initialLimit
           ? incoming.length
           : initialLimit;
+      _rebuildMessageIndex(incoming);
       return incoming;
     }
     final incomingIds = {for (final m in incoming) m.info.id};
+    final oldestIncoming = incoming.isEmpty
+        ? null
+        : incoming.first.info.timeCreated;
+    // Older history the tail window no longer covers stays; locally created
+    // messages the server has not returned yet (newer than its page) are
+    // dropped — the server's account replaces them.
     final keptOlder = prev
-        .where((m) => !incomingIds.contains(m.info.id))
+        .where(
+          (m) =>
+              !incomingIds.contains(m.info.id) &&
+              (oldestIncoming == null ||
+                  (m.info.timeCreated ?? 0) < oldestIncoming),
+        )
         .toList();
     final byId = {for (final m in prev) m.info.id: m};
     final merged = <MessageWithParts>[];
@@ -682,67 +868,6 @@ class ChatController extends ChangeNotifier {
   bool _sameMessages(MessageWithParts a, MessageWithParts b) =>
       sameMessages(a, b);
 
-  void _applyPartUpdate(Map<String, dynamic> props, {required bool immediate}) {
-    // The server keeps emitting for a moment after the abort lands, and every
-    // one of those deltas would paint more text under a turn the user has
-    // already stopped. Drop them; the reload after `session.idle` reconciles.
-    if (_aborting) return;
-    final partJson = props['part'];
-    if (partJson is! Map<String, dynamic>) {
-      _debouncedReload();
-      return;
-    }
-    final messageID = partJson['messageID'] as String?;
-    final partID = (partJson['id'] ?? partJson['partID'] ?? '').toString();
-    if (messageID == null || partID.isEmpty) {
-      _debouncedReload();
-      return;
-    }
-    final apply = () {
-      final targetJson = _pendingPartJson ?? partJson;
-      _pendingPartJson = null;
-      final messages = state.messages;
-      final index = _messageIndex[messageID];
-      if (index == null || index >= messages.length) {
-        load();
-        return;
-      }
-      final target = messages[index];
-      final partIndex = target.parts.indexWhere((p) => p.id == partID);
-      if (partIndex == -1) {
-        load();
-        return;
-      }
-      final updatedPart = MessagePart.fromJson(targetJson);
-      final updatedParts = List<MessagePart>.from(target.parts);
-      updatedParts[partIndex] = updatedPart;
-      final updatedMessage = MessageWithParts(
-        info: target.info,
-        parts: updatedParts,
-      );
-      final newMessages = List<MessageWithParts>.from(messages);
-      newMessages[index] = updatedMessage;
-      _rebuildMessageIndex(newMessages);
-      _lastContentChange = DateTime.now();
-      if (!state.working && _deriveWorking(newMessages)) {
-        ref.read(sessionActivityProvider.notifier).setBusy(sessionId, true);
-        state = state.copyWith(messages: newMessages, working: true);
-      } else {
-        state = state.copyWith(messages: newMessages);
-      }
-    };
-    if (immediate) {
-      _pendingPartJson = partJson;
-      if (_deltaThrottleTimer != null && _deltaThrottleTimer!.isActive) {
-        return;
-      }
-      _deltaThrottleTimer = Timer(const Duration(milliseconds: 60), apply);
-    } else {
-      _partApplyTimer?.cancel();
-      _partApplyTimer = Timer(const Duration(milliseconds: 200), apply);
-    }
-  }
-
   void _subscribeEvents() {
     ref.listen<AsyncValue<OpencodeEvent>>(eventStreamProvider, (prev, next) {
       final event = next.value;
@@ -750,175 +875,385 @@ class ChatController extends ChangeNotifier {
     });
   }
 
+  // ---- Live transcript mutation -------------------------------------------
+
+  /// Replaces (or with [append], adds) one message, preserving the identity of
+  /// every other message so only its bubble rebuilds.
+  void _putMessage(MessageWithParts message, {bool notify = true}) {
+    final messages = List<MessageWithParts>.from(state.messages);
+    final index = _messageIndex[message.info.id];
+    if (index != null &&
+        index < messages.length &&
+        messages[index].info.id == message.info.id) {
+      messages[index] = message;
+    } else {
+      messages.add(message);
+      _messageIndex[message.info.id] = messages.length - 1;
+    }
+    _lastContentChange = DateTime.now();
+    final startWorking =
+        !_aborting && !state.working && message.info.role == 'assistant';
+    if (startWorking) {
+      ref.read(sessionActivityProvider.notifier).setBusy(sessionId, true);
+    }
+    final next = state.copyWith(
+      messages: messages,
+      working: startWorking ? true : null,
+    );
+    if (notify) {
+      state = next;
+    } else {
+      _state = next;
+    }
+  }
+
+  /// Applies [update] to the part [partId] of assistant message [messageId],
+  /// creating the part with [create] when it does not exist yet. Reloads when
+  /// the message itself is unknown.
+  void _updatePart(
+    String messageId,
+    String partId, {
+    required MessagePart Function(MessagePart? current) update,
+    bool notify = true,
+  }) {
+    final message = messageById(messageId);
+    if (message == null) {
+      _debouncedReload();
+      return;
+    }
+    final parts = List<MessagePart>.from(message.parts);
+    final i = parts.indexWhere((p) => p.id == partId);
+    if (i == -1) {
+      parts.add(update(null));
+    } else {
+      parts[i] = update(parts[i]);
+    }
+    _putMessage(
+      MessageWithParts(info: message.info, parts: parts),
+      notify: notify,
+    );
+  }
+
+  void _ensureAssistant(Map<String, dynamic> d) {
+    final id = d['assistantMessageID'] as String?;
+    if (id == null || messageById(id) != null) return;
+    final model = d['model'] is Map ? d['model'] as Map : null;
+    final started = d['started'];
+    _putMessage(
+      MessageWithParts(
+        info: MessageInfo(
+          id: id,
+          role: 'assistant',
+          sessionID: sessionId,
+          agent: d['agent'] as String?,
+          modelID: model?['id'] as String?,
+          providerID: model?['providerID'] as String?,
+          time: {
+            'created': started is int
+                ? started
+                : DateTime.now().millisecondsSinceEpoch,
+          },
+        ),
+        parts: const [],
+      ),
+    );
+  }
+
+  MessagePart _textPart(String id, String kind, String text) =>
+      MessagePart.fromJson({'id': id, 'type': kind, 'text': text});
+
+  void _onBlockStarted(Map<String, dynamic> d, String kind) {
+    final messageId = d['assistantMessageID'] as String?;
+    final ordinal = d['ordinal'];
+    if (messageId == null || ordinal is! int) return;
+    _flushDeltas();
+    _ensureAssistant(d);
+    final id = v2BlockId(messageId, kind, ordinal);
+    _updatePart(messageId, id, update: (cur) => cur ?? _textPart(id, kind, ''));
+  }
+
+  void _onBlockDelta(Map<String, dynamic> d, String kind) {
+    if (_aborting) return;
+    final messageId = d['assistantMessageID'] as String?;
+    final ordinal = d['ordinal'];
+    final delta = d['delta'];
+    if (messageId == null || ordinal is! int || delta is! String) return;
+    final id = v2BlockId(messageId, kind, ordinal);
+    _pendingDeltas
+        .putIfAbsent(
+          id,
+          () => (messageId: messageId, kind: kind, text: StringBuffer()),
+        )
+        .text
+        .write(delta);
+    _deltaFlushTimer ??= Timer(_deltaFlushInterval, _flushDeltas);
+  }
+
+  void _onBlockEnded(Map<String, dynamic> d, String kind) {
+    final messageId = d['assistantMessageID'] as String?;
+    final ordinal = d['ordinal'];
+    final text = d['text'];
+    if (messageId == null || ordinal is! int || text is! String) return;
+    final id = v2BlockId(messageId, kind, ordinal);
+    _pendingDeltas.remove(id);
+    _flushDeltas();
+    _updatePart(
+      messageId,
+      id,
+      update: (cur) => MessagePart.fromJson({
+        ...?cur?.raw,
+        'id': id,
+        'type': kind,
+        'text': text,
+      }),
+    );
+  }
+
+  /// Paints every buffered delta in one state change.
+  void _flushDeltas({bool notify = true}) {
+    _deltaFlushTimer?.cancel();
+    _deltaFlushTimer = null;
+    if (_pendingDeltas.isEmpty) return;
+    final pending = Map.of(_pendingDeltas);
+    _pendingDeltas.clear();
+    if (_aborting) return;
+    var changed = false;
+    for (final entry in pending.entries) {
+      final v = entry.value;
+      if (messageById(v.messageId) == null) {
+        _debouncedReload();
+        continue;
+      }
+      _updatePart(
+        v.messageId,
+        entry.key,
+        notify: false,
+        update: (cur) =>
+            _textPart(entry.key, v.kind, '${cur?.text ?? ''}${v.text}'),
+      );
+      changed = true;
+    }
+    if (changed && notify) notifyListeners();
+  }
+
+  void _onTool(String type, Map<String, dynamic> d) {
+    final messageId = d['assistantMessageID'] as String?;
+    final callId = d['id'] as String?;
+    if (messageId == null || callId == null) return;
+    if (_aborting && type != 'session.tool.input.started') return;
+    _flushDeltas();
+    _ensureAssistant(d);
+    _updatePart(
+      messageId,
+      callId,
+      update: (cur) {
+        final raw = cur?.raw;
+        final prevState = raw?['state'] is Map<String, dynamic>
+            ? raw!['state'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        final name = (d['name'] ?? raw?['tool'] ?? '').toString();
+        final state = <String, dynamic>{
+          'status': prevState['status'] ?? 'streaming',
+          'input': prevState['input'],
+          'metadata': prevState['metadata'],
+        };
+        switch (type) {
+          case 'session.tool.called':
+            state['status'] = 'running';
+            state['input'] = d['input'];
+          case 'session.tool.progress':
+            state['metadata'] = {
+              ...?(prevState['metadata'] as Map<String, dynamic>?),
+              ...?(d['metadata'] as Map<String, dynamic>?),
+            };
+          case 'session.tool.success':
+            state['status'] = 'completed';
+            state['content'] = d['content'];
+            state['metadata'] = d['metadata'] ?? prevState['metadata'];
+          case 'session.tool.failed':
+            state['status'] = 'error';
+            state['error'] = d['error'];
+            state['content'] = d['content'];
+            state['metadata'] = d['metadata'] ?? prevState['metadata'];
+        }
+        if (state['content'] == null && prevState['output'] != null) {
+          state['content'] = [
+            {'type': 'text', 'text': prevState['output']},
+          ];
+        }
+        return MessagePart.fromJson(
+          v2ToolPartJson(
+            callId: callId,
+            name: raw == null ? name : (raw['tool'] ?? name).toString(),
+            messageId: messageId,
+            sessionId: sessionId,
+            state: state,
+          ),
+        );
+      },
+    );
+  }
+
+  void _onStepFinished(Map<String, dynamic> d, {required bool failed}) {
+    final messageId = d['assistantMessageID'] as String?;
+    if (messageId == null) return;
+    _flushDeltas();
+    final message = messageById(messageId);
+    if (message != null) {
+      _putMessage(
+        MessageWithParts(
+          info: message.info.copyWith(
+            time: {
+              ...?message.info.time,
+              'completed': DateTime.now().millisecondsSinceEpoch,
+            },
+            finish: d['finish'] as String?,
+            error: failed ? v2Error(d['error']) : null,
+          ),
+          parts: message.parts,
+        ),
+      );
+    }
+    _debouncedReload();
+  }
+
+  void _onExecutionStarted() {
+    _running = true;
+    if (_aborting) return;
+    _awaitingReplyAt = null;
+    ref.read(sessionActivityProvider.notifier).setBusy(sessionId, true);
+    state = state.copyWith(working: true, clearRetry: true);
+  }
+
+  void _onExecutionEnded({Map<String, dynamic>? error}) {
+    _running = false;
+    _clearAbort();
+    _optimisticBusy = false;
+    _awaitingReplyAt = null;
+    _flushDeltas();
+    ref.read(sessionActivityProvider.notifier).setBusy(sessionId, false);
+    if (error != null) {
+      final info = v2Error(error)!;
+      final data = info['data'] as Map<String, dynamic>;
+      developer.log('execution failed: $error', name: 'ChatController');
+      _stickyError = true;
+      state = state.copyWith(
+        working: false,
+        clearRetry: true,
+        awaitingReply: false,
+        error: (data['message'] ?? info['name']).toString(),
+        errorType: info['name'] as String?,
+        statusCode: data['statusCode'] as int?,
+      );
+    } else {
+      state = state.copyWith(working: false, clearRetry: true);
+    }
+    load();
+  }
+
   void _onEvent(OpencodeEvent event) {
-    final props = event.properties;
-    final sid = _sessionIdFromProps(props);
-    final forThisSession = sid == sessionId;
-    if (forThisSession || sid == null) {
+    final d = event.properties;
+    final sid = d['sessionID'] as String?;
+    if (sid == sessionId || sid == null) {
       _lastSseActivity = DateTime.now();
     }
-    final activity = ref.read(sessionActivityProvider.notifier);
+    if (event.type == 'server.reconnected') {
+      _verifySessionStatus();
+      return;
+    }
+    if (sid != sessionId) return;
     switch (event.type) {
-      case 'message.part.delta':
-        if (forThisSession) _applyPartUpdate(props, immediate: true);
-        break;
-      case 'message.part.updated':
-        if (forThisSession) _applyPartUpdate(props, immediate: false);
-        break;
-      case 'message.updated':
-      case 'message.created':
-      case 'message.removed':
-      case 'session.updated':
-      case 'session.diff':
-        if (forThisSession) _debouncedReload();
-        break;
+      case 'session.execution.started':
+        _onExecutionStarted();
+      case 'session.execution.succeeded':
+      case 'session.execution.interrupted':
+        _onExecutionEnded();
+      case 'session.execution.failed':
+        final error = d['error'];
+        _onExecutionEnded(
+          error: error is Map<String, dynamic>
+              ? error
+              : const {'type': 'error', 'message': 'The turn failed.'},
+        );
+      case 'session.step.started':
+        if (!_aborting) _ensureAssistant(d);
+      case 'session.step.ended':
+        _onStepFinished(d, failed: false);
+      case 'session.step.failed':
+        _onStepFinished(d, failed: true);
+      case 'session.text.started':
+        if (!_aborting) _onBlockStarted(d, 'text');
+      case 'session.reasoning.started':
+        if (!_aborting) _onBlockStarted(d, 'reasoning');
+      case 'session.text.delta':
+        _onBlockDelta(d, 'text');
+      case 'session.reasoning.delta':
+        _onBlockDelta(d, 'reasoning');
+      case 'session.text.ended':
+        if (!_aborting) _onBlockEnded(d, 'text');
+      case 'session.reasoning.ended':
+        if (!_aborting) _onBlockEnded(d, 'reasoning');
+      case 'session.tool.input.started':
+      case 'session.tool.called':
+      case 'session.tool.progress':
+      case 'session.tool.success':
+      case 'session.tool.failed':
+        _onTool(event.type, d);
+      case 'session.retry.scheduled':
+        if (_aborting) break;
+        final error = d['error'] is Map ? d['error'] as Map : null;
+        final at = d['at'];
+        state = state.copyWith(
+          working: true,
+          retryMessage:
+              (error?['message'] as String?) ??
+              'Retrying (attempt ${d['attempt'] ?? '?'})',
+          retryNext: at is num ? at.toInt() : null,
+        );
+      case 'session.compaction.ended':
+      case 'session.compaction.failed':
+        _tailWindow = initialLimit;
+        _olderCursor = null;
+        load();
+      case 'session.inbox.delivered':
+      case 'session.synthetic':
+      case 'session.skill.activated':
+      case 'session.shell.started':
+      case 'session.shell.ended':
+      case 'session.model.selected':
+      case 'session.agent.selected':
+      case 'session.revert.staged':
+        final id =
+            (d['revert'] is Map ? d['revert']['messageID'] : null) ??
+            d['messageID'];
+        if (id is String) state = state.copyWith(revertMessageId: id);
+        _debouncedReload();
+      case 'session.revert.cleared':
+      case 'session.revert.committed':
+        state = state.copyWith(clearRevert: true);
+        _debouncedReload();
+      case 'session.compaction.started':
+        _debouncedReload();
       case 'session.status':
-        final status = props['status'];
-        final statusMap = status is Map<String, dynamic> ? status : null;
-        final statusType = statusMap?['type']?.toString() ?? status?.toString();
-        final isBusy = statusType == 'busy';
-        final isIdle = statusType == 'idle';
-        final isRetry = statusType == 'retry';
-        if (sid != null) {
-          activity.setBusy(sid, (isBusy || isRetry) && !isIdle && !_aborting);
+        final status = d['status'];
+        final type = status is Map ? status['type'] : status;
+        if (type == 'busy') {
+          _onExecutionStarted();
+        } else if (type == 'idle') {
+          _onExecutionEnded();
         }
-        if (forThisSession || sid == null) {
-          if (isIdle) {
-            _clearAbort();
-            _optimisticBusy = false;
-            state = state.copyWith(working: false, clearRetry: true);
-            if (forThisSession) load();
-          } else if (isRetry) {
-            if (!_aborting) {
-              _optimisticBusy = true;
-              final retryMsg = statusMap?['message'] as String?;
-              final retryActionJson = statusMap?['action'];
-              final retryNextVal = statusMap?['next'];
-              state = state.copyWith(
-                working: true,
-                retryMessage: retryMsg,
-                retryAction: retryActionJson is Map<String, dynamic>
-                    ? RetryAction.fromJson(retryActionJson)
-                    : null,
-                retryNext: retryNextVal is int ? retryNextVal : null,
-              );
-            }
-          } else if (isBusy) {
-            if (!_aborting) {
-              _optimisticBusy = true;
-              _awaitingReplyAt = null;
-              state = state.copyWith(working: true, clearRetry: true);
-            }
-          }
-        }
-        break;
       case 'session.idle':
-        if (sid != null) activity.setBusy(sid, false);
-        if (forThisSession || sid == null) {
-          _clearAbort();
-          _optimisticBusy = false;
-          state = state.copyWith(working: false);
-          if (forThisSession) load();
-        }
-        break;
-      case 'step-start':
-      case 'busy':
-        if (forThisSession || sid == null) {
-          if (!_aborting) {
-            _awaitingReplyAt = null;
-            state = state.copyWith(working: true);
-          }
-        }
-        break;
-      case 'step-finish':
-      case 'idle':
-        if (forThisSession || sid == null) {
-          _optimisticBusy = false;
-          state = state.copyWith(working: false);
-          if (forThisSession) load();
-        }
-        break;
-      case 'server.reconnected':
-        _verifySessionStatus();
-        break;
-      case 'session.error':
-        if (forThisSession || sid == null) {
-          _clearAbort();
-          _optimisticBusy = false;
-          _awaitingReplyAt = null;
-          final errorObj = props['error'];
-          String? errorMessage;
-          String? errorType;
-          int? statusCode;
-          if (errorObj is Map<String, dynamic>) {
-            errorType = errorObj['name'] as String?;
-            final data = errorObj['data'];
-            if (data is Map<String, dynamic>) {
-              errorMessage = data['message'] as String?;
-              statusCode = data['statusCode'] as int?;
-            }
-            errorMessage ??= errorObj['name']?.toString();
-          }
-          developer.log(
-            'session.error for $sid: $props',
-            name: 'ChatController',
-          );
-          _stickyError = true;
-          state = state.copyWith(
-            working: false,
-            clearRetry: true,
-            awaitingReply: false,
-            error: errorMessage,
-            errorType: errorType,
-            statusCode: statusCode,
-          );
-        }
-        break;
-      case 'session.compacted':
-        if (forThisSession) {
-          _tailWindow = initialLimit;
-          load();
-        }
-        break;
+        _onExecutionEnded();
     }
-  }
-
-  bool _deriveWorking(List<MessageWithParts> messages) {
-    if (messages.isEmpty) return false;
-    return isTailGenerating(messages);
-  }
-
-  /// The tail message's error, for the banner — so a turn that died explains
-  /// itself instead of just going quiet. A user-initiated abort is terminal but
-  /// not an error worth reporting.
-  MessageInfo? _tailErrorInfo(List<MessageWithParts> messages) {
-    if (messages.isEmpty) return null;
-    final info = messages.last.info;
-    if (info.role != 'assistant' || !info.hasError || info.wasAborted) {
-      return null;
-    }
-    return info;
   }
 
   bool _computeWorking(List<MessageWithParts> messages) {
     return computeWorkingState(
       aborting: _aborting,
       optimisticBusy: _optimisticBusy,
+      running: _running,
       messages: messages,
     );
-  }
-
-  String? _sessionIdFromProps(Map<String, dynamic> props) {
-    if (props['sessionID'] is String) return props['sessionID'] as String;
-    final info = props['info'];
-    if (info is Map && info['sessionID'] is String) {
-      return info['sessionID'] as String;
-    }
-    final part = props['part'];
-    if (part is Map && part['sessionID'] is String) {
-      return part['sessionID'] as String;
-    }
-    return null;
   }
 
   Future<void> _verifySessionStatus() async {
@@ -935,6 +1270,56 @@ class ChatController extends ChangeNotifier {
     _reloadTimer = Timer(const Duration(milliseconds: 200), load);
   }
 
+  ModelSelection? _sessionModel() {
+    for (final m in state.messages.reversed) {
+      final modelID = m.info.modelID;
+      final providerID = m.info.providerID;
+      if (modelID != null && providerID != null) {
+        return ModelSelection(providerID: providerID, modelID: modelID);
+      }
+    }
+    return null;
+  }
+
+  String? _sessionAgent() {
+    for (final m in state.messages.reversed) {
+      final agent = m.info.agent;
+      if (agent != null && agent.isNotEmpty) return agent;
+    }
+    return null;
+  }
+
+  /// Brings the session's model, agent and standing instructions in line with
+  /// what the composer shows, before a prompt goes out. v2 keeps these on the
+  /// session instead of taking them per prompt.
+  Future<void> _applySessionSettings(
+    OpencodeClient client, {
+    ModelSelection? model,
+    String? agent,
+  }) async {
+    if (model != null &&
+        model.providerID.isNotEmpty &&
+        model != _sessionModel()) {
+      await client.setSessionModel(sessionId, model);
+    }
+    if (agent != null && agent.isNotEmpty && agent != _sessionAgent()) {
+      await client.setSessionAgent(sessionId, agent);
+    }
+    final rabbitHole = ref.read(rabbitHoleProvider);
+    if (_appliedRabbitHole != rabbitHole) {
+      try {
+        await client.setSessionInstruction(
+          sessionId,
+          _rabbitHoleKey,
+          rabbitHole ? _rabbitHolePrompt : null,
+        );
+        _appliedRabbitHole = rabbitHole;
+      } on OpencodeApiException catch (e) {
+        if (!rabbitHole && e.statusCode == 404) _appliedRabbitHole = false;
+      }
+    }
+  }
+
   Future<void> send(
     String text, {
     ModelSelection? model,
@@ -946,24 +1331,16 @@ class ChatController extends ChangeNotifier {
     ref.read(ttsStateProvider.notifier).stop();
     final connected = ref.read(connectivityProvider);
     if (!connected) {
-      final attachmentData = attachments
-          .map(
-            (a) => {
-              'name': a.name,
-              'path': a.path,
-              'mime': a.mime,
-              'bytes': base64Encode(a.bytes),
-            },
-          )
-          .toList();
-      await _messageQueue.enqueue(
+      await MessageQueue.instance.enqueue(
         QueuedMessage(
           sessionId: sessionId,
           text: text.trim(),
           timestamp: DateTime.now().millisecondsSinceEpoch,
           model: model,
           agent: agent,
-          attachmentData: attachmentData.isNotEmpty ? attachmentData : null,
+          attachmentData: attachments.isEmpty
+              ? null
+              : [for (final a in attachments) queuedAttachmentJson(a)],
         ),
       );
       state = state.copyWith(error: 'Offline — message queued for later');
@@ -972,6 +1349,7 @@ class ChatController extends ChangeNotifier {
     _aborting = false;
     _optimisticBusy = true;
     _stickyError = false;
+    _sentAt = DateTime.now();
     _awaitingReplyAt = DateTime.now();
     ref.read(sessionActivityProvider.notifier).setBusy(sessionId, true);
     state = state.copyWith(
@@ -982,14 +1360,12 @@ class ChatController extends ChangeNotifier {
       awaitingReply: false,
     );
     try {
-      final rabbitHole = ref.read(rabbitHoleProvider);
-      await client.sendPromptAsync(
+      await _applySessionSettings(client, model: model, agent: agent);
+      await client.prompt(
         sessionId: sessionId,
         text: text.trim(),
-        model: model,
-        agent: agent,
-        system: rabbitHole ? _rabbitHolePrompt : null,
         attachments: attachments,
+        id: newMessageId(),
       );
       await load();
       _scheduleSettlingReloads();
@@ -1025,7 +1401,8 @@ class ChatController extends ChangeNotifier {
   /// The POST is a round trip and the server unwinds on its own schedule, so
   /// anything sequenced behind either one makes the tap look ignored.
   /// Everything the user can see or hear is torn down synchronously here; the
-  /// request and the server's `session.idle` only catch up afterwards.
+  /// request and the server's `session.execution.interrupted` only catch up
+  /// afterwards.
   Future<void> abort() async {
     final client = _client;
     if (client == null) return;
@@ -1033,46 +1410,39 @@ class ChatController extends ChangeNotifier {
     _optimisticBusy = false;
     _stuck = false;
 
-    // Work already queued for painting, which would otherwise land one more
-    // chunk of text and one more reload after the tap.
-    _deltaThrottleTimer?.cancel();
-    _deltaThrottleTimer = null;
-    _partApplyTimer?.cancel();
-    _partApplyTimer = null;
-    _pendingPartJson = null;
+    _deltaFlushTimer?.cancel();
+    _deltaFlushTimer = null;
+    _pendingDeltas.clear();
     _reloadTimer?.cancel();
     for (final t in _settlingTimers) {
       t.cancel();
     }
     _settlingTimers.clear();
 
-    // The reply may still be being read aloud, which is the loudest way for a
-    // stopped turn to look like it is running.
     ref.read(ttsStateProvider.notifier).stop();
     ref.read(sessionActivityProvider.notifier).setBusy(sessionId, false);
 
-    // Not `aborting: true`: the composer flips straight back to the send
-    // button, so a follow-up message can go out on the very next tap instead
-    // of waiting on a round trip the user has no reason to care about.
+    final frozen = frozenTail(
+      state.messages,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    _rebuildMessageIndex(frozen);
     state = state.copyWith(
-      messages: frozenTail(
-        state.messages,
-        DateTime.now().millisecondsSinceEpoch,
-      ),
+      messages: frozen,
       working: false,
       clearError: true,
       clearRetry: true,
     );
 
     try {
-      await client.abort(sessionId);
+      await client.interrupt(sessionId);
     } catch (e) {
       // A new turn started while this was in flight — send() already cleared
       // `_aborting` and owns the state now, so a stale failure must not paint
       // an error over it.
       if (!_aborting) return;
       // Never leave it *looking* stopped while the server generates on: the
-      // `_aborting` guard would swallow every busy event that says otherwise.
+      // `_aborting` guard would swallow every event that says otherwise.
       _clearAbort();
       state = state.copyWith(
         error: e is OpencodeApiException
@@ -1084,8 +1454,8 @@ class ChatController extends ChangeNotifier {
 
     if (!_aborting) return;
     // The UI is already idle. `_aborting` stays set until the server reports
-    // idle, which is what keeps the tail of in-flight busy events from
-    // reviving it; this is only the backstop for an idle that never comes.
+    // the execution ended, which is what keeps the tail of in-flight events
+    // from reviving it; this is only the backstop for an end that never comes.
     _abortTimer?.cancel();
     _abortTimer = Timer(const Duration(seconds: 30), _clearAbort);
   }
@@ -1093,8 +1463,7 @@ class ChatController extends ChangeNotifier {
   @override
   void dispose() {
     _reloadTimer?.cancel();
-    _partApplyTimer?.cancel();
-    _deltaThrottleTimer?.cancel();
+    _deltaFlushTimer?.cancel();
     _pollTimer?.cancel();
     _stuckTimer?.cancel();
     _abortTimer?.cancel();
@@ -1157,11 +1526,40 @@ class VisibleMessageIds {
 final visibleMessageIdsProvider = Provider.family
     .autoDispose<VisibleMessageIds, String>((ref, sessionId) {
       final controller = ref.watch(chatControllerProvider(sessionId));
+      final state = controller.state;
       return VisibleMessageIds([
-        for (final m in controller.state.messages)
+        for (final m in messagesBeforeRevert(
+          state.messages,
+          state.revertMessageId,
+        ))
           if (messageHasVisibleContent(m)) m.info.id,
       ]);
     });
+
+/// [messages] up to, not including, [revertMessageId]: the part of the
+/// transcript a staged undo leaves visible.
+List<MessageWithParts> messagesBeforeRevert(
+  List<MessageWithParts> messages,
+  String? revertMessageId,
+) {
+  if (revertMessageId == null) return messages;
+  final index = messages.indexWhere((m) => m.info.id == revertMessageId);
+  return index < 0 ? messages : messages.sublist(0, index);
+}
+
+/// A staged undo in [sessionId]: how many visible messages it hides, or null
+/// when there is none.
+final chatUndoneCountProvider = Provider.family.autoDispose<int?, String>((
+  ref,
+  sessionId,
+) {
+  final state = ref.watch(chatControllerProvider(sessionId)).state;
+  final boundary = state.revertMessageId;
+  if (boundary == null) return null;
+  final index = state.messages.indexWhere((m) => m.info.id == boundary);
+  if (index < 0) return 0;
+  return state.messages.skip(index).where(messageHasVisibleContent).length;
+});
 
 /// A single message by id.
 ///
@@ -1172,10 +1570,7 @@ final visibleMessageIdsProvider = Provider.family
 final chatMessageProvider = Provider.family
     .autoDispose<MessageWithParts?, ChatMessageRef>((ref, key) {
       final controller = ref.watch(chatControllerProvider(key.sessionId));
-      for (final m in controller.state.messages) {
-        if (m.info.id == key.messageId) return m;
-      }
-      return null;
+      return controller.messageById(key.messageId);
     });
 
 /// Family key for [chatMessageProvider].

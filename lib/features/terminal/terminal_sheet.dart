@@ -31,16 +31,18 @@ class _TerminalSheetState extends ConsumerState<TerminalSheet> {
   Future<void> _endSession() async {
     final directory = _resolvedDirectory;
     final ctrl = directory != null
-        ? ref.read(terminalProvider(directory))
+        ? ref.read(terminalProvider(_target(directory)))
         : null;
     await ctrl?.kill();
-    // A fresh open must get a fresh shell, not the dead controller.
-    ref.invalidate(terminalProvider(directory));
     if (mounted) closeSheet(context);
   }
 
+  TerminalTarget _target(String? directory) =>
+      TerminalTarget(directory: directory, sessionId: widget.sessionId);
+
   Future<void> _resolveDirectory() async {
     if (widget.directory != null) {
+      discardEndedTerminal(ref, _target(widget.directory));
       setState(() => _resolvedDirectory = widget.directory);
       return;
     }
@@ -48,14 +50,16 @@ class _TerminalSheetState extends ConsumerState<TerminalSheet> {
       final dir = await ref.read(
         sessionDirectoryProvider(widget.sessionId!).future,
       );
-      if (mounted) setState(() => _resolvedDirectory = dir);
+      if (!mounted) return;
+      discardEndedTerminal(ref, _target(dir));
+      setState(() => _resolvedDirectory = dir);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final ctrl = _resolvedDirectory != null
-        ? ref.watch(terminalProvider(_resolvedDirectory))
+        ? ref.watch(terminalProvider(_target(_resolvedDirectory)))
         : null;
     final state = ctrl?.state;
 

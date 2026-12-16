@@ -32,9 +32,6 @@ class PermissionListenerController extends Notifier<void> {
 
   Timer? _timer;
 
-  static const Duration _staleThreshold = Duration(hours: 1);
-  final Map<String, DateTime> _firstSeen = {};
-
   void _onEvent(OpencodeEvent event) {
     final props = event.properties;
     switch (event.type) {
@@ -61,49 +58,26 @@ class PermissionListenerController extends Notifier<void> {
       for (final p in await client.listPermissions()) {
         if (p.id.isNotEmpty) seen[p.id] = p;
       }
-      final projects = await ref.read(projectsProvider.future);
+      final projects = await readProjectsForPolling(ref);
       for (final project in projects) {
         if (project.isGlobal) continue;
         try {
           for (final p in await client.listPermissions(
             directory: project.worktree,
           )) {
-            if (p.id.isNotEmpty) {
-              seen.putIfAbsent(
-                p.id,
-                () => p.copyWith(directory: project.worktree),
-              );
-            }
+            if (p.id.isNotEmpty) seen.putIfAbsent(p.id, () => p);
           }
         } on OpencodeApiException {
           // Ignore per-project errors; keep other results.
         }
       }
 
-      final now = DateTime.now();
-      for (final id in seen.keys) {
-        _firstSeen.putIfAbsent(id, () => now);
-      }
-      _firstSeen.removeWhere((id, _) => !seen.containsKey(id));
-
-      final stale = <String>[];
-      for (final entry in _firstSeen.entries) {
-        if (now.difference(entry.value) >= _staleThreshold) {
-          stale.add(entry.key);
-        }
-      }
-      for (final id in stale) {
-        final p = seen.remove(id);
-        if (p != null) _rejectStale(p);
-        _firstSeen.remove(id);
-      }
-
-      final autoApprove = ref.read(autoApprovePermissionsProvider);
-      if (autoApprove) {
-        for (final p in seen.values) {
+      final autoApprove = ref.read(autoApproveSessionsProvider);
+      for (final p in [...seen.values]) {
+        if (autoApprove.contains(p.sessionID)) {
+          seen.remove(p.id);
           _respondAuto(p);
         }
-        return;
       }
       final existing = ref.read(pendingPermissionsProvider);
       final hasNew = seen.keys.any((id) => !existing.containsKey(id));
@@ -120,9 +94,7 @@ class PermissionListenerController extends Notifier<void> {
   }
 
   void _add(PermissionRequest permission) {
-    _firstSeen.putIfAbsent(permission.id, () => DateTime.now());
-    final autoApprove = ref.read(autoApprovePermissionsProvider);
-    if (autoApprove) {
+    if (ref.read(autoApproveSessionsProvider).contains(permission.sessionID)) {
       _respondAuto(permission);
       return;
     }
@@ -132,6 +104,14 @@ class PermissionListenerController extends Notifier<void> {
     NotificationService.instance.showPermission(permission);
   }
 
+  /// Allows every request already waiting from [sessionId] — when the user
+  /// turns auto-allow on for that session.
+  void approveSession(String sessionId) {
+    for (final p in [...ref.read(pendingPermissionsProvider).values]) {
+      if (p.sessionID == sessionId) _respondAuto(p);
+    }
+  }
+
   void _respondAuto(PermissionRequest permission) {
     final client = ref.read(opencodeClientProvider);
     client
@@ -139,24 +119,6 @@ class PermissionListenerController extends Notifier<void> {
           sessionId: permission.sessionID,
           permissionId: permission.id,
           reply: 'once',
-          directory: permission.directory,
-        )
-        .catchError((_) {});
-    final map = {...ref.read(pendingPermissionsProvider)};
-    if (map.remove(permission.id) != null) {
-      ref.read(pendingPermissionsProvider.notifier).state = map;
-    }
-    _firstSeen.remove(permission.id);
-  }
-
-  void _rejectStale(PermissionRequest permission) {
-    final client = ref.read(opencodeClientProvider);
-    client
-        ?.respondPermission(
-          sessionId: permission.sessionID,
-          permissionId: permission.id,
-          reply: 'reject',
-          directory: permission.directory,
         )
         .catchError((_) {});
     final map = {...ref.read(pendingPermissionsProvider)};
@@ -174,7 +136,6 @@ class PermissionListenerController extends Notifier<void> {
     final map = {...ref.read(pendingPermissionsProvider)};
     map.remove(requestID);
     ref.read(pendingPermissionsProvider.notifier).state = map;
-    _firstSeen.remove(requestID);
     if (map.isEmpty) NotificationService.instance.cancelPermission();
   }
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/legacy.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
@@ -22,6 +23,8 @@ import '../../shared/widgets/workspace_utils.dart';
 import '../permissions/permission_banner.dart';
 import 'sessions_provider.dart';
 import 'workspace_provider.dart';
+import '../../shared/widgets/no_focus_ring.dart';
+import '../../shared/widgets/leading_icon_input.dart';
 
 class ProjectsScreen extends ConsumerStatefulWidget {
   const ProjectsScreen({super.key});
@@ -181,9 +184,11 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
               children: [
                 const Text('Rename project').h4,
                 const Gap(12),
-                TextField(
-                  controller: controller,
-                  placeholder: const Text('Project name'),
+                NoFocusRing(
+                  child: TextField(
+                    controller: controller,
+                    placeholder: const Text('Project name'),
+                  ),
                 ),
                 const Gap(16),
                 PrimaryButton(
@@ -401,23 +406,24 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                         const Gap(12),
                         _ServerSwitcher(),
                         const Gap(16),
-                        TextField(
-                          controller: _searchController,
-                          placeholder: const Text(
-                            'Search projects and sessions',
-                          ),
-                          border: Border.all(color: Colors.transparent),
-                          features: const [
-                            InputFeature.leading(
-                              Icon(LucideIcons.search, size: 16),
+                        NoFocusRing(
+                          child: LeadingIconInput(
+                            icon: LucideIcons.search,
+                            showBorder: false,
+                            child: TextField(
+                              controller: _searchController,
+                              placeholder: const Text(
+                                'Search projects and sessions',
+                              ),
+                              decoration: const BoxDecoration(),
+                              // Debounced: each keystroke re-filters every workspace
+                              // and session and rebuilds the whole list.
+                              onChanged: (value) => _searchDebouncer.run(() {
+                                if (!mounted) return;
+                                setState(() => _query = value.trim());
+                              }),
                             ),
-                          ],
-                          // Debounced: each keystroke re-filters every workspace
-                          // and session and rebuilds the whole list.
-                          onChanged: (value) => _searchDebouncer.run(() {
-                            if (!mounted) return;
-                            setState(() => _query = value.trim());
-                          }),
+                          ),
                         ),
                         const Gap(12),
                         SizedBox(
@@ -669,6 +675,14 @@ class _SessionTile extends ConsumerWidget {
                 child: const Text('Rename'),
               ),
               const Gap(8),
+              OutlineButton(
+                onPressed: () {
+                  closeSheet(sheetContext);
+                  _archiveSession(context, ref);
+                },
+                child: const Text('Archive'),
+              ),
+              const Gap(8),
               DestructiveButton(
                 onPressed: () {
                   closeSheet(sheetContext);
@@ -681,6 +695,32 @@ class _SessionTile extends ConsumerWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _archiveSession(BuildContext context, WidgetRef ref) async {
+    final client = ref.read(opencodeClientProvider);
+    if (client == null) return;
+    final refresh = ref.read(sessionsRefreshProvider.notifier);
+    final sessionId = session.id;
+    try {
+      await client.setSessionArchived(sessionId, true);
+      refresh.state++;
+      if (!context.mounted) return;
+      showAppToast(
+        context,
+        title: 'Session archived',
+        actionLabel: 'Undo',
+        onAction: () async {
+          try {
+            await client.setSessionArchived(sessionId, false);
+            refresh.state++;
+          } on OpencodeApiException catch (_) {}
+        },
+      );
+    } on OpencodeApiException catch (e) {
+      if (!context.mounted) return;
+      showAppToast(context, title: 'Failed to archive', description: e.message);
+    }
   }
 
   Future<void> _renameSession(BuildContext context, WidgetRef ref) async {
@@ -700,9 +740,11 @@ class _SessionTile extends ConsumerWidget {
               children: [
                 const Text('Rename session').h4,
                 const Gap(12),
-                TextField(
-                  controller: controller,
-                  placeholder: const Text('Session title'),
+                NoFocusRing(
+                  child: TextField(
+                    controller: controller,
+                    placeholder: const Text('Session title'),
+                  ),
                 ),
                 const Gap(16),
                 PrimaryButton(
@@ -827,21 +869,27 @@ class _WorkspaceTile extends ConsumerStatefulWidget {
   ConsumerState<_WorkspaceTile> createState() => _WorkspaceTileState();
 }
 
-class _WorkspaceTileState extends ConsumerState<_WorkspaceTile> {
-  late bool _expanded;
+/// Worktrees whose project row is expanded. Held outside the row so it
+/// survives the row leaving the list, e.g. while a search hides it or its only
+/// session is archived and then restored.
+final _expandedProjectsProvider = StateProvider<Set<String>>(
+  (ref) => <String>{},
+);
 
-  @override
-  void initState() {
-    super.initState();
-    _expanded = false;
-  }
+class _WorkspaceTileState extends ConsumerState<_WorkspaceTile> {
+  bool get _expanded =>
+      ref.watch(_expandedProjectsProvider).contains(widget.project.worktree);
 
   void _toggle() {
     if (widget.sessions.isEmpty) {
       _openWorkspaceFiles();
       return;
     }
-    setState(() => _expanded = !_expanded);
+    final worktree = widget.project.worktree;
+    final notifier = ref.read(_expandedProjectsProvider.notifier);
+    notifier.state = notifier.state.contains(worktree)
+        ? ({...notifier.state}..remove(worktree))
+        : {...notifier.state, worktree};
   }
 
   void _openWorkspaceFiles() {

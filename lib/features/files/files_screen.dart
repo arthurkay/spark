@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
@@ -16,8 +18,8 @@ import '../../shared/widgets/sheet_keyboard_padding.dart';
 import '../chat/chat_provider.dart';
 import '../sessions/sessions_provider.dart';
 import '../sessions/workspace_provider.dart';
-import 'file_write_service.dart';
 import 'file_ops_service.dart';
+import '../../shared/widgets/no_focus_ring.dart';
 
 final _filesProvider = FutureProvider.family<List<FileNode>, _FileQuery>((
   ref,
@@ -481,14 +483,16 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
               children: [
                 const Text('Rename').h4,
                 const Gap(12),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  placeholder: const Text('New name'),
-                  onSubmitted: (_) {
-                    result = controller.text.trim();
-                    closeSheet(sheetContext);
-                  },
+                NoFocusRing(
+                  child: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    placeholder: const Text('New name'),
+                    onSubmitted: (_) {
+                      result = controller.text.trim();
+                      closeSheet(sheetContext);
+                    },
+                  ),
                 ),
                 const Gap(16),
                 PrimaryButton(
@@ -627,14 +631,18 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
               children: [
                 Text(isDirectory ? 'New Folder' : 'New File').h4,
                 const Gap(12),
-                TextField(
-                  controller: controller,
-                  autofocus: true,
-                  placeholder: Text(isDirectory ? 'Folder name' : 'File name'),
-                  onSubmitted: (_) {
-                    nameResult = controller.text.trim();
-                    closeSheet(sheetContext);
-                  },
+                NoFocusRing(
+                  child: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    placeholder: Text(
+                      isDirectory ? 'Folder name' : 'File name',
+                    ),
+                    onSubmitted: (_) {
+                      nameResult = controller.text.trim();
+                      closeSheet(sheetContext);
+                    },
+                  ),
                 ),
                 const Gap(16),
                 PrimaryButton(
@@ -720,7 +728,6 @@ class _FileViewerState extends ConsumerState<_FileViewer> {
   bool _saving = false;
   bool _dirty = false;
   String _lastSavedContent = '';
-  PtyFileWriter? _writer;
   final _autoSaveDebouncer = Debouncer(
     delay: const Duration(milliseconds: 2000),
   );
@@ -772,21 +779,16 @@ class _FileViewerState extends ConsumerState<_FileViewer> {
     final controller = _editController;
     if (client == null || controller == null) return;
     if (_saving) return;
-    final writer = PtyFileWriter(client: client);
-    _writer = writer;
     try {
-      await writer.write(
-        path: widget.path,
+      await client.writeFile(
+        widget.path,
+        utf8.encode(controller.text),
         directory: widget.directory,
-        content: controller.text,
       );
       if (!mounted) return;
       _lastSavedContent = controller.text;
       setState(() => _dirty = false);
-    } catch (_) {
-    } finally {
-      _writer = null;
-    }
+    } catch (_) {}
   }
 
   Future<void> _save() async {
@@ -795,13 +797,11 @@ class _FileViewerState extends ConsumerState<_FileViewer> {
     if (client == null || controller == null) return;
     if (_saving) return;
     setState(() => _saving = true);
-    final writer = PtyFileWriter(client: client);
-    _writer = writer;
     try {
-      await writer.write(
-        path: widget.path,
+      await client.writeFile(
+        widget.path,
+        utf8.encode(controller.text),
         directory: widget.directory,
-        content: controller.text,
       );
       if (!mounted) return;
       _lastSavedContent = controller.text;
@@ -817,12 +817,10 @@ class _FileViewerState extends ConsumerState<_FileViewer> {
         title: 'Failed to save file',
         description: switch (e) {
           OpencodeApiException(:final message) => message,
-          FileWriteException(:final message) => message,
           _ => '$e',
         },
       );
     } finally {
-      _writer = null;
       if (mounted) setState(() => _saving = false);
     }
   }
@@ -830,7 +828,6 @@ class _FileViewerState extends ConsumerState<_FileViewer> {
   @override
   void dispose() {
     _autoSaveDebouncer.dispose();
-    _writer?.cancel();
     _editController?.dispose();
     super.dispose();
   }
@@ -946,20 +943,22 @@ class _FileViewerState extends ConsumerState<_FileViewer> {
                       : isBinary
                       ? _buildBinaryPlaceholder(mimeType)
                       : _editing
-                      ? TextArea(
-                          controller: _editController,
-                          enabled: !_saving,
-                          expandableHeight: true,
-                          initialHeight: 320,
-                          minHeight: 200,
-                          maxHeight: 420,
-                          onChanged: _onTextChanged,
-                          style: TextStyle(
-                            fontFamily: CodeHighlightView.monoFamilies.first,
-                            fontFamilyFallback: CodeHighlightView.monoFamilies
-                                .skip(1)
-                                .toList(),
-                            fontSize: 13,
+                      ? NoFocusRing(
+                          child: TextArea(
+                            controller: _editController,
+                            enabled: !_saving,
+                            expandableHeight: true,
+                            initialHeight: 320,
+                            minHeight: 200,
+                            maxHeight: 420,
+                            onChanged: _onTextChanged,
+                            style: TextStyle(
+                              fontFamily: CodeHighlightView.monoFamilies.first,
+                              fontFamilyFallback: CodeHighlightView.monoFamilies
+                                  .skip(1)
+                                  .toList(),
+                              fontSize: 13,
+                            ),
                           ),
                         )
                       : CodeHighlightView(
