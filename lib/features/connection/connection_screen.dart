@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
 import '../../core/api/opencode_client.dart';
@@ -8,6 +9,10 @@ import '../../core/models/server_config.dart';
 import '../../core/models/server_connection.dart';
 import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/no_focus_ring.dart';
+import '../../app/motion.dart';
+import '../../app/app_colors.dart';
+import '../../shared/haptics.dart';
+import 'package:flutter/services.dart' show Clipboard;
 
 class ConnectionScreen extends ConsumerStatefulWidget {
   const ConnectionScreen({super.key, this.serverId});
@@ -27,14 +32,17 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
   final _passwordController = TextEditingController();
   bool _useHttps = false;
   bool _connecting = false;
+  String? _hostError;
+  String? _portError;
+  String? _resultError;
 
   late final _logoController = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 400),
+    duration: Motion.slow,
   );
   late final _logoAnimation = CurvedAnimation(
     parent: _logoController,
-    curve: Curves.easeOut,
+    curve: Motion.settle,
   );
 
   bool get _isEditing => widget.serverId != null;
@@ -91,8 +99,17 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
   Future<void> _save() async {
     final host = _hostController.text.trim();
     final port = int.tryParse(_portController.text.trim());
-    if (host.isEmpty || port == null) {
-      showAppToast(context, title: 'Invalid host or port');
+    final hostError = host.isEmpty ? 'Enter the server address' : null;
+    final portError = port == null || port < 1 || port > 65535
+        ? 'Enter a port between 1 and 65535'
+        : null;
+    setState(() {
+      _hostError = hostError;
+      _portError = portError;
+      _resultError = null;
+    });
+    if (hostError != null || portError != null) {
+      Haptics.error();
       return;
     }
     final config = _buildConfig();
@@ -109,7 +126,7 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
       final healthy = await client.health();
       if (!mounted) return;
       if (!healthy) {
-        showAppToast(context, title: 'Server responded but is not healthy');
+        _fail('The server responded but is not healthy.');
         return;
       }
       final manager = ref.read(serverManagerProvider.notifier);
@@ -119,24 +136,81 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
         await manager.connect(config, password);
       }
       if (!mounted) return;
-      showAppToast(
-        context,
-        title: _isEditing ? 'Server updated' : 'Connected',
-        description: config.connection.baseUrl,
-      );
-      if (mounted && !_isEditing) {
-        Navigator.of(context).pop();
+      if (_isEditing) {
+        showAppToast(
+          context,
+          title: 'Server updated',
+          description: config.connection.baseUrl,
+        );
+      } else {
+        final root = Navigator.of(context, rootNavigator: true).context;
+        context.go('/');
+        Future<void>.delayed(Motion.slow, () {
+          if (!root.mounted) return;
+          showAppToast(
+            root,
+            title: 'Connected',
+            description: config.connection.baseUrl,
+          );
+        });
       }
     } on OpencodeApiException catch (e) {
       if (!mounted) return;
-      showAppToast(context, title: 'Connection failed', description: e.message);
+      _fail(e.message);
     } catch (e) {
       if (!mounted) return;
-      showAppToast(context, title: 'Connection failed', description: '$e');
+      _fail('$e');
     } finally {
       client.close();
       if (mounted) setState(() => _connecting = false);
     }
+  }
+
+  void _fail(String message) {
+    Haptics.error();
+    setState(() => _resultError = message);
+  }
+
+  Future<void> _pasteUrl() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final parsed = parseServerUrl(data?.text ?? '');
+    if (!mounted) return;
+    if (parsed == null) {
+      showAppToast(
+        context,
+        title: 'No server address on the clipboard',
+        description: 'Copy something like http://192.168.1.10:4096 first.',
+      );
+      return;
+    }
+    Haptics.selection();
+    setState(() {
+      _hostController.text = parsed.host;
+      _portController.text = '${parsed.port}';
+      _useHttps = parsed.useHttps;
+      if (parsed.username != null) _usernameController.text = parsed.username!;
+      if (parsed.password != null) _passwordController.text = parsed.password!;
+      _hostError = null;
+      _portError = null;
+      _resultError = null;
+    });
+  }
+
+  Widget _fieldError(String? error) {
+    return AnimatedSize(
+      duration: Motion.base,
+      curve: Motion.inOut,
+      alignment: Alignment.topLeft,
+      child: error == null
+          ? const SizedBox(width: double.infinity)
+          : Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                error,
+                style: const TextStyle(color: AppColors.danger),
+              ).xSmall,
+            ),
+    );
   }
 
   @override
@@ -180,25 +254,28 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
                   ),
                 ),
                 const Gap(16),
-                Center(
-                  child: Text(
-                    _isEditing ? 'Edit server' : 'Connect to server',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
+                Text(
+                  _isEditing ? 'Edit server' : 'Connect to server',
+                  textAlign: TextAlign.center,
+                ).h4,
                 const Gap(4),
-                Center(
-                  child: Text(
-                    'Point this app at a running SparkCode server.',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.mutedForeground,
-                    ),
+                const Text(
+                  'Point this app at a running SparkCode server.',
+                  textAlign: TextAlign.center,
+                ).muted.small,
+                const Gap(16),
+                OutlineButton(
+                  onPressed: _pasteUrl,
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(LucideIcons.clipboardPaste, size: 16),
+                      Gap(8),
+                      Text('Paste server address'),
+                    ],
                   ),
                 ),
-                const Gap(24),
+                const Gap(20),
                 const Text('Server name').semiBold.small,
                 const Gap(6),
                 NoFocusRing(
@@ -215,9 +292,18 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
                   child: TextField(
                     controller: _hostController,
                     placeholder: const Text('127.0.0.1'),
+                    onChanged: (_) {
+                      if (_hostError != null || _resultError != null) {
+                        setState(() {
+                          _hostError = null;
+                          _resultError = null;
+                        });
+                      }
+                    },
                     border: Border.all(color: Colors.transparent),
                   ),
                 ),
+                _fieldError(_hostError),
                 const Gap(12),
                 const Text('Port').semiBold.small,
                 const Gap(6),
@@ -225,10 +311,19 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
                   child: TextField(
                     controller: _portController,
                     placeholder: const Text('4096'),
+                    onChanged: (_) {
+                      if (_portError != null || _resultError != null) {
+                        setState(() {
+                          _portError = null;
+                          _resultError = null;
+                        });
+                      }
+                    },
                     keyboardType: TextInputType.number,
                     border: Border.all(color: Colors.transparent),
                   ),
                 ),
+                _fieldError(_portError),
                 const Gap(12),
                 const Text('Username (optional)').semiBold.small,
                 const Gap(6),
@@ -247,6 +342,7 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
                     controller: _passwordController,
                     placeholder: const Text('OPENCODE_SERVER_PASSWORD'),
                     obscureText: true,
+                    features: const [InputFeature.passwordToggle()],
                     border: Border.all(color: Colors.transparent),
                   ),
                 ),
@@ -269,6 +365,50 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
                     const Gap(8),
                     const Text('Use HTTPS'),
                   ],
+                ),
+                AnimatedSize(
+                  duration: Motion.base,
+                  curve: Motion.inOut,
+                  alignment: Alignment.topCenter,
+                  child: _resultError == null
+                      ? const SizedBox(width: double.infinity)
+                      : Padding(
+                          padding: const EdgeInsets.only(top: 16),
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: AppColors.danger.withAlpha(20),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: AppColors.danger.withAlpha(70),
+                              ),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(
+                                  LucideIcons.circleAlert,
+                                  size: 16,
+                                  color: AppColors.danger,
+                                ),
+                                const Gap(10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Could not connect',
+                                      ).small.semiBold,
+                                      const Gap(2),
+                                      Text(_resultError!).small.muted,
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                 ),
                 const Gap(24),
                 PrimaryButton(
@@ -295,4 +435,45 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen>
       ),
     );
   }
+}
+
+class ParsedServerUrl {
+  const ParsedServerUrl({
+    required this.host,
+    required this.port,
+    required this.useHttps,
+    this.username,
+    this.password,
+  });
+
+  final String host;
+  final int port;
+  final bool useHttps;
+  final String? username;
+  final String? password;
+}
+
+ParsedServerUrl? parseServerUrl(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty || trimmed.contains(RegExp(r'\s'))) return null;
+  final withScheme = trimmed.contains('://') ? trimmed : 'http://$trimmed';
+  final uri = Uri.tryParse(withScheme);
+  if (uri == null || uri.host.isEmpty) return null;
+  if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+  final https = uri.scheme == 'https';
+  final info = uri.userInfo;
+  final colon = info.indexOf(':');
+  final username = info.isEmpty
+      ? null
+      : Uri.decodeComponent(colon < 0 ? info : info.substring(0, colon));
+  final password = colon < 0
+      ? null
+      : Uri.decodeComponent(info.substring(colon + 1));
+  return ParsedServerUrl(
+    host: uri.host,
+    port: uri.hasPort ? uri.port : (https ? 443 : 4096),
+    useHttps: https,
+    username: username == null || username.isEmpty ? null : username,
+    password: password == null || password.isEmpty ? null : password,
+  );
 }

@@ -1,48 +1,47 @@
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
-/// Central motion tokens.
 ///
 /// Durations and curves live here so motion reads as one system instead of a
 /// per-widget guess. Prefer these over inline `Duration(milliseconds: ...)` /
 /// `Curves.*` literals.
-///
-/// Scale rationale: a transition should be just long enough to be read as
-/// movement and no longer. Anything the user triggers and waits on stays under
-/// ~200ms; only full-page changes go longer.
 abstract final class Motion {
-  /// State changes on a control the finger is still on — press, toggle,
-  /// hover, colour shifts. Matches shadcn's internal `kDefaultDuration`.
+  static const instant = Duration(milliseconds: 90);
+
   static const fast = Duration(milliseconds: 150);
 
-  /// The default for anything that changes layout or visibility in place:
-  /// expand/collapse, banner in/out, cross-fades.
-  static const base = Duration(milliseconds: 220);
+  static const base = Duration(milliseconds: 240);
 
-  /// Larger in-place changes that move a lot of pixels and need a beat longer
-  /// to stay legible.
-  static const slow = Duration(milliseconds: 320);
+  static const slow = Duration(milliseconds: 340);
 
-  /// Looping ambient animations (typing dots, shimmer sweep).
-  static const ambient = Duration(milliseconds: 1200);
+  static const baseExit = Duration(milliseconds: 180);
+  static const slowExit = Duration(milliseconds: 255);
 
-  /// Shimmer sweep — deliberately slower than [ambient] so it reads as a
-  /// background texture rather than an active indicator.
-  static const shimmer = Duration(milliseconds: 1500);
-
-  /// Entry animation for a newly arrived list item.
   static const entry = Duration(milliseconds: 260);
 
-  /// Standard easing: fast out of the gate, settling gently. Correct for
-  /// almost everything that enters or moves toward a resting state.
+  static const stagger = Duration(milliseconds: 20);
+
+  static const staggerCap = 8;
+
+  static const pulse = Duration(milliseconds: 520);
+
+  static const ambient = Duration(milliseconds: 1200);
+
+  static const shimmer = Duration(milliseconds: 1500);
+
+  static const intro = Duration(milliseconds: 600);
+
+  static const feedbackHold = Duration(seconds: 2);
+
+  static const settle = Curves.easeOutCubic;
+
+  static const lift = Curves.easeInCubic;
+
   static const standard = Curves.easeOutCubic;
 
-  /// For elements leaving the screen — accelerating away needs no settle.
-  static const exit = Curves.easeInCubic;
-
-  /// Symmetric easing, for things that both grow and shrink (expand/collapse).
   static const inOut = Curves.easeInOutCubic;
 
-  /// Slight overshoot, for elements that should feel physical on entry.
-  /// Use sparingly — one or two places, not everywhere.
-  static const emphasized = Curves.easeOutBack;
+  static const spring = SpringDescription(mass: 1, stiffness: 380, damping: 39);
+
+  static bool reduced(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context);
 }

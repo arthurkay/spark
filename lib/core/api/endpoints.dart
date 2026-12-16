@@ -12,7 +12,11 @@ class Endpoints {
   static const modelDefault = '/api/model/default';
   static const agent = '/api/agent';
   static const fsList = '/api/fs/list';
+  static const fsFind = '/api/fs/find';
   static const fsWrite = '/api/experimental/fs/write';
+  static const job = '/api/experimental/job';
+  static String jobCancel(String id) => '/api/experimental/job/$id/cancel';
+  static const locationReload = '/api/location/reload';
   static const project = '/api/project';
   static const vcs = '/api/vcs';
   static const vcsInit = '/api/vcs/init';

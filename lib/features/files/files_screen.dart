@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
+import '../../app/motion.dart';
 import '../../shared/debouncer.dart';
 import '../../shared/haptics.dart';
 import '../../shared/file_type_utils.dart';
@@ -20,6 +21,10 @@ import '../sessions/sessions_provider.dart';
 import '../sessions/workspace_provider.dart';
 import 'file_ops_service.dart';
 import '../../shared/widgets/no_focus_ring.dart';
+import '../../shared/widgets/app_sheet.dart';
+import '../../shared/widgets/motion_widgets.dart';
+import '../../app/app_colors.dart';
+import '../../shared/widgets/empty_state.dart';
 
 final _filesProvider = FutureProvider.family<List<FileNode>, _FileQuery>((
   ref,
@@ -66,6 +71,7 @@ class FilesScreen extends ConsumerStatefulWidget {
 
 class _FilesScreenState extends ConsumerState<FilesScreen> {
   String _path = '';
+  final _entrance = EntranceGroup();
 
   String? get _directory => widget.directory;
 
@@ -144,127 +150,162 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     return _buildBody(ref, _directory);
   }
 
+  void _goUp() {
+    Haptics.selection();
+    _entrance.reset();
+    setState(() {
+      final parts = _path.split('/')..removeLast();
+      _path = parts.join('/');
+    });
+  }
+
   Widget _buildBody(WidgetRef ref, String? directory) {
     final filesAsync = ref.watch(_filesProvider(_FileQuery(_path, directory)));
+    final root = directory != null && directory.isNotEmpty
+        ? compactPath(directory)
+        : 'Project root';
 
-    return Scaffold(
-      headers: [
-        AppBar(
-          leading: [
-            IconButton.ghost(
-              icon: const Icon(LucideIcons.arrowLeft),
-              onPressed: () => context.pop(),
-            ),
-          ],
-          title: const Text('Files'),
-          subtitle: directory != null && directory.isNotEmpty
-              ? Text(compactPath(directory)).muted.small
-              : const Text('Project root').muted.small,
-          trailing: [
-            IconButton.ghost(
-              icon: const Icon(LucideIcons.plus),
-              onPressed: () => _showNewItemMenu(context, ref, directory),
-            ),
-          ],
-        ),
-      ],
-      child: filesAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Text(e is OpencodeApiException ? e.message : '$e').muted,
-        ),
-        data: (nodes) {
-          if (nodes.isEmpty) {
-            return Center(child: const Text('Empty directory').muted);
-          }
-          // ListView.builder, not ListView(children:): a directory with a few
-          // thousand entries used to build every row up front, on every
-          // navigation.
-          final hasUp = _path.isNotEmpty;
-          return ListView.builder(
-            padding: const EdgeInsets.all(12),
-            itemCount: nodes.length + (hasUp ? 1 : 0),
-            itemBuilder: (context, index) {
-              if (hasUp && index == 0) {
-                return GhostButton(
-                  alignment: Alignment.centerLeft,
-                  onPressed: () {
-                    Haptics.selection();
-                    setState(() {
-                      final parts = _path.split('/')..removeLast();
-                      _path = parts.join('/');
-                    });
-                  },
-                  child: const Row(
-                    children: [
-                      Icon(LucideIcons.cornerLeftUp),
-                      Gap(8),
-                      Text('..'),
-                    ],
-                  ),
-                );
-              }
-              final node = nodes[hasUp ? index - 1 : index];
-              final ext = node.isDirectory
-                  ? null
-                  : extensionFromPath(node.path);
-              final isImage =
-                  ext != null && isSupportedImageExtension(node.path);
-              return GestureDetector(
-                onLongPress: () {
-                  Haptics.longPress();
-                  _showFileActions(context, ref, node, directory);
-                },
-                child: GhostButton(
-                  alignment: Alignment.centerLeft,
-                  onPressed: () {
-                    Haptics.selection();
-                    if (node.isDirectory) {
-                      setState(() => _path = node.path);
-                    } else {
-                      _openFile(context, node, directory);
-                    }
-                  },
-                  child: Row(
-                    children: [
-                      Icon(
-                        node.isDirectory
-                            ? LucideIcons.folder
-                            : isImage
-                            ? LucideIcons.image
-                            : LucideIcons.file,
-                      ),
-                      const Gap(8),
-                      Expanded(
-                        child: Text(
-                          node.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      if (!node.isDirectory && ext != null) ...[
-                        const Gap(8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.muted.withAlpha(40),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text('.$ext').xSmall.muted,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
+    return PopScope(
+      canPop: _path.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _goUp();
+      },
+      child: Scaffold(
+        headers: [
+          AppBar(
+            leading: [
+              IconButton.ghost(
+                icon: const Icon(LucideIcons.arrowLeft),
+                onPressed: () => context.pop(),
+              ),
+            ],
+            title: const Text('Files'),
+            subtitle: Text(
+              _path.isEmpty ? root : '$root/$_path',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ).muted.small,
+            trailing: [
+              IconButton.ghost(
+                icon: const Icon(LucideIcons.plus),
+                onPressed: () => _showNewItemMenu(context, ref, directory),
+              ),
+            ],
+          ),
+        ],
+        child: filesAsync.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => Center(
+            child: Text(e is OpencodeApiException ? e.message : '$e').muted,
+          ),
+          data: (nodes) {
+            if (nodes.isEmpty) {
+              return EmptyState(
+                icon: LucideIcons.folderOpen,
+                title: 'This folder is empty',
+                message: _path.isEmpty
+                    ? 'Create a file or folder to get started.'
+                    : 'Use + to add a file or folder here.',
+                actionLabel: _path.isEmpty ? 'Create' : 'Go up',
+                onAction: _path.isEmpty
+                    ? () => _showNewItemMenu(context, ref, directory)
+                    : _goUp,
               );
-            },
-          );
-        },
+            }
+            // ListView.builder, not ListView(children:): a directory with a few
+            // thousand entries used to build every row up front, on every
+            // navigation.
+            final hasUp = _path.isNotEmpty;
+            return RefreshTrigger(
+              onRefresh: () async {
+                ref.invalidate(_filesProvider);
+                await Future<void>.delayed(Motion.slow);
+              },
+              child: ListView.builder(
+                padding: const EdgeInsets.all(12),
+                itemCount: nodes.length + (hasUp ? 1 : 0),
+                itemBuilder: (context, index) {
+                  if (hasUp && index == 0) {
+                    return GhostButton(
+                      alignment: Alignment.centerLeft,
+                      onPressed: _goUp,
+                      child: const Row(
+                        children: [
+                          Icon(LucideIcons.cornerLeftUp),
+                          Gap(8),
+                          Text('..'),
+                        ],
+                      ),
+                    );
+                  }
+                  final node = nodes[hasUp ? index - 1 : index];
+                  final ext = node.isDirectory
+                      ? null
+                      : extensionFromPath(node.path);
+                  final isImage =
+                      ext != null && isSupportedImageExtension(node.path);
+                  return EntranceItem(
+                    group: _entrance,
+                    index: index,
+                    child: GestureDetector(
+                      onLongPress: () {
+                        Haptics.longPress();
+                        _showFileActions(context, ref, node, directory);
+                      },
+                      child: GhostButton(
+                        alignment: Alignment.centerLeft,
+                        onPressed: () {
+                          Haptics.selection();
+                          if (node.isDirectory) {
+                            _entrance.reset();
+                            setState(() => _path = node.path);
+                          } else {
+                            _openFile(context, node, directory);
+                          }
+                        },
+                        child: Row(
+                          children: [
+                            Icon(
+                              node.isDirectory
+                                  ? LucideIcons.folder
+                                  : isImage
+                                  ? LucideIcons.image
+                                  : LucideIcons.file,
+                            ),
+                            const Gap(8),
+                            Expanded(
+                              child: Text(
+                                node.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (!node.isDirectory && ext != null) ...[
+                              const Gap(8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.muted.withAlpha(40),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text('.$ext').xSmall.muted,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -280,7 +321,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     WidgetRef ref,
     String? directory,
   ) {
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -352,7 +393,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   }
 
   void _showCreateProjectSheet(BuildContext context) {
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -400,7 +441,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     FileNode node,
     String? directory,
   ) {
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -469,7 +510,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     // Awaited: openSheetOverlay returns as soon as the sheet is *shown*, so
     // reading `result` without waiting for it to close always saw null and
     // abandoned the rename.
-    await openSheetOverlay(
+    await openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -547,7 +588,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
     String? directory,
   ) async {
     bool confirmed = false;
-    await openSheetOverlay(
+    await openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -617,7 +658,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
   }) async {
     final controller = TextEditingController();
     String? nameResult;
-    await openSheetOverlay(
+    await openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -696,7 +737,7 @@ class _FilesScreenState extends ConsumerState<FilesScreen> {
       );
       return;
     }
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       builder: (context) => SheetKeyboardPadding(
@@ -875,7 +916,7 @@ class _FileViewerState extends ConsumerState<_FileViewer> {
                               width: 8,
                               height: 8,
                               decoration: const BoxDecoration(
-                                color: Color(0xFFF59E0B),
+                                color: AppColors.warning,
                                 shape: BoxShape.circle,
                               ),
                             ),

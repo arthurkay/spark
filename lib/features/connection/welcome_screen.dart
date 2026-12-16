@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
 import '../local_server/local_server_provider.dart';
+import '../../app/motion.dart';
 
 class WelcomeScreen extends ConsumerStatefulWidget {
   const WelcomeScreen({super.key});
@@ -16,23 +17,23 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen>
     with SingleTickerProviderStateMixin {
   late final _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 600),
+    duration: Motion.intro,
   );
   late final _logoScale = Tween<double>(
     begin: 0.8,
     end: 1.0,
-  ).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOut));
+  ).animate(CurvedAnimation(parent: _controller, curve: Motion.settle));
   late final _logoFade = CurvedAnimation(
     parent: _controller,
-    curve: const Interval(0, 0.6, curve: Curves.easeOut),
+    curve: const Interval(0, 0.6, curve: Motion.settle),
   );
   late final _textFade = CurvedAnimation(
     parent: _controller,
-    curve: const Interval(0.2, 0.8, curve: Curves.easeOut),
+    curve: const Interval(0.2, 0.8, curve: Motion.settle),
   );
   late final _buttonFade = CurvedAnimation(
     parent: _controller,
-    curve: const Interval(0.4, 1.0, curve: Curves.easeOut),
+    curve: const Interval(0.4, 1.0, curve: Motion.settle),
   );
 
   @override

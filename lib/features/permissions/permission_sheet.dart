@@ -6,6 +6,7 @@ import '../../core/storage/settings_provider.dart';
 import '../../shared/widgets/code_highlight_view.dart';
 import '../../shared/widgets/sheet_keyboard_padding.dart';
 import 'permission_utils.dart';
+import '../../shared/widgets/app_sheet.dart';
 
 typedef PermissionResponder = void Function(String response);
 
@@ -14,7 +15,7 @@ void showPermissionSheet({
   required PermissionRequest permission,
   required PermissionResponder onRespond,
 }) {
-  openSheetOverlay(
+  openAppSheet(
     context: context,
     position: OverlayPosition.bottom,
     barrierDismissible: false,

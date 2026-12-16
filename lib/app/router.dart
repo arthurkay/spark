@@ -19,31 +19,46 @@ import '../features/terminal/terminal_screen.dart';
 import '../features/workspace/workspace_screen.dart';
 import 'desktop_shell.dart';
 import 'motion.dart';
+import '../features/agents/agents_screen.dart';
+import '../features/agents/run_screen.dart';
 
 /// A page pushed onto the navigation stack.
 ///
-/// Cupertino-style slide from right, but snappier (~200ms) than the platform
-/// default (~400ms). Animates both the incoming and outgoing pages.
 Page<void> _stackPage(GoRouterState state, Widget child) {
   return CustomTransitionPage<void>(
     key: state.pageKey,
     child: child,
-    transitionDuration: Motion.base,
-    reverseTransitionDuration: Motion.fast,
+    transitionDuration: Motion.slow,
+    reverseTransitionDuration: Motion.slowExit,
     transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      final slide = Tween<Offset>(
-        begin: const Offset(1, 0),
-        end: Offset.zero,
-      ).animate(CurvedAnimation(parent: animation, curve: Motion.standard));
-
-      final fade = Tween<double>(
-        begin: 0.0,
-        end: 1.0,
-      ).animate(CurvedAnimation(parent: animation, curve: Motion.standard));
-
+      final incoming = CurvedAnimation(
+        parent: animation,
+        curve: Motion.settle,
+        reverseCurve: Motion.lift,
+      );
+      final covered = CurvedAnimation(
+        parent: secondaryAnimation,
+        curve: Motion.settle,
+        reverseCurve: Motion.lift,
+      );
+      if (Motion.reduced(context)) {
+        return FadeTransition(opacity: incoming, child: child);
+      }
       return SlideTransition(
-        position: slide,
-        child: FadeTransition(opacity: fade, child: child),
+        position: Tween<Offset>(
+          begin: Offset.zero,
+          end: const Offset(-0.08, 0),
+        ).animate(covered),
+        child: FadeTransition(
+          opacity: Tween<double>(begin: 1, end: 0.6).animate(covered),
+          child: SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(1, 0),
+              end: Offset.zero,
+            ).animate(incoming),
+            child: FadeTransition(opacity: incoming, child: child),
+          ),
+        ),
       );
     },
   );
@@ -56,11 +71,27 @@ Page<void> _rootPage(GoRouterState state, Widget child) {
     key: state.pageKey,
     child: child,
     transitionDuration: Motion.slow,
-    reverseTransitionDuration: Motion.base,
+    reverseTransitionDuration: Motion.slowExit,
     transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      return FadeTransition(
-        opacity: CurvedAnimation(parent: animation, curve: Motion.standard),
+      final fade = FadeTransition(
+        opacity: CurvedAnimation(parent: animation, curve: Motion.settle),
         child: child,
+      );
+      if (Motion.reduced(context)) return fade;
+      final covered = CurvedAnimation(
+        parent: secondaryAnimation,
+        curve: Motion.settle,
+        reverseCurve: Motion.lift,
+      );
+      return SlideTransition(
+        position: Tween<Offset>(
+          begin: Offset.zero,
+          end: const Offset(-0.08, 0),
+        ).animate(covered),
+        child: FadeTransition(
+          opacity: Tween<double>(begin: 1, end: 0.6).animate(covered),
+          child: fade,
+        ),
       );
     },
   );
@@ -149,6 +180,24 @@ GoRouter createRouter(Ref ref) {
             path: '/new-session',
             pageBuilder: (context, state) =>
                 _stackPage(state, const DirectoryBrowserScreen()),
+          ),
+          GoRoute(
+            path: '/session/:id/run',
+            pageBuilder: (context, state) => _stackPage(
+              state,
+              RunScreen(sessionId: state.pathParameters['id']!),
+            ),
+          ),
+          GoRoute(
+            path: '/workspace/:worktree/agents',
+            pageBuilder: (context, state) => _stackPage(
+              state,
+              AgentsScreen(
+                directory: Uri.decodeComponent(
+                  state.pathParameters['worktree']!,
+                ),
+              ),
+            ),
           ),
           GoRoute(
             path: '/session/:id/diff',

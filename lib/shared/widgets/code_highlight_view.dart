@@ -3,6 +3,7 @@ import 'package:re_highlight/re_highlight.dart';
 import 'package:re_highlight/languages/all.dart' as langs;
 import 'package:re_highlight/styles/atom-one-dark.dart' as dark;
 import 'package:re_highlight/styles/atom-one-light.dart' as light;
+import 'package:shadcn_flutter/shadcn_flutter.dart' show Theme;
 
 final _highlighter = Highlight()..registerLanguages(langs.builtinAllLanguages);
 
@@ -106,6 +107,8 @@ class CodeHighlightView extends StatelessWidget {
     this.followTheme = true,
     this.lineNumbers = false,
     this.fontSize = 13,
+    this.wrap = false,
+    this.borderRadius = const BorderRadius.all(Radius.circular(8)),
   });
 
   final String code;
@@ -116,7 +119,11 @@ class CodeHighlightView extends StatelessWidget {
   final bool lineNumbers;
   final double fontSize;
 
+  final bool wrap;
+  final BorderRadius borderRadius;
+
   static const monoFamilies = [
+    'packages/shadcn_flutter/GeistMono',
     'SF Mono',
     'JetBrains Mono',
     'Menlo',
@@ -144,7 +151,7 @@ class CodeHighlightView extends StatelessWidget {
   Widget build(BuildContext context) {
     // platformBrightnessOf, not MediaQuery.of: depending on the whole MediaQuery
     // rebuilt every code block whenever the keyboard opened or insets changed.
-    final brightness = MediaQuery.platformBrightnessOf(context);
+    final brightness = Theme.of(context).brightness;
     final themeMap = followTheme
         ? (brightness == Brightness.dark
               ? dark.atomOneDarkTheme
@@ -167,6 +174,7 @@ class CodeHighlightView extends StatelessWidget {
             fontSize: fontSize,
           )
         : RichText(text: span, textDirection: TextDirection.ltr);
+    final wrapped = wrap && !lineNumbers;
 
     return Container(
       constraints: constraints,
@@ -177,16 +185,19 @@ class CodeHighlightView extends StatelessWidget {
             (brightness == Brightness.dark
                 ? const Color(0xff282c34)
                 : const Color(0xfffafafa)),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: borderRadius,
       ),
+      width: wrapped ? double.infinity : null,
       child: SingleChildScrollView(
         scrollDirection: Axis.vertical,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          // Highlighted code is expensive to raster and changes rarely; keeping
-          // it on its own layer stops it repainting with its surroundings.
-          child: RepaintBoundary(child: content),
-        ),
+        child: wrapped
+            ? RepaintBoundary(child: content)
+            : SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                // Highlighted code is expensive to raster and changes rarely; keeping
+                // it on its own layer stops it repainting with its surroundings.
+                child: RepaintBoundary(child: content),
+              ),
       ),
     );
   }
@@ -224,7 +235,7 @@ class _LineNumberedCode extends StatelessWidget {
     // The line count comes from the source string, so there is no need to walk
     // the whole span tree to recover the plain text on every build.
     final gutterWidth = '$lineCount'.length;
-    final muted = MediaQuery.platformBrightnessOf(context) == Brightness.dark
+    final muted = Theme.of(context).brightness == Brightness.dark
         ? const Color(0xff7a8290)
         : const Color(0xff6b7280);
     return Row(

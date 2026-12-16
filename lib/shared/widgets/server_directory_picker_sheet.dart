@@ -7,6 +7,7 @@ import '../../core/models/file_node.dart';
 import 'sheet_keyboard_padding.dart';
 import 'no_focus_ring.dart';
 import 'leading_icon_input.dart';
+import 'app_sheet.dart';
 
 typedef ServerDirectoryPickerCallback = void Function(String path);
 
@@ -31,7 +32,7 @@ class ServerDirectoryPickerSheet extends ConsumerStatefulWidget {
     String initialPath = '/',
     String? helperText,
   }) {
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,

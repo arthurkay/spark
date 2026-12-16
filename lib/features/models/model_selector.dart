@@ -8,6 +8,7 @@ import '../../shared/widgets/sheet_keyboard_padding.dart';
 import 'models_provider.dart';
 import '../../shared/widgets/no_focus_ring.dart';
 import '../../shared/widgets/leading_icon_input.dart';
+import '../../shared/widgets/app_sheet.dart';
 
 void openModelPicker({
   required BuildContext context,
@@ -15,7 +16,7 @@ void openModelPicker({
   String? sessionId,
 }) {
   FocusManager.instance.primaryFocus?.unfocus();
-  openSheetOverlay(
+  openAppSheet(
     context: context,
     position: OverlayPosition.bottom,
     builder: (context) {
@@ -68,7 +69,7 @@ void openModelPicker({
 
 void openAgentPicker({required BuildContext context, required WidgetRef ref}) {
   FocusManager.instance.primaryFocus?.unfocus();
-  openSheetOverlay(
+  openAppSheet(
     context: context,
     position: OverlayPosition.bottom,
     builder: (context) {

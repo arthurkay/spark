@@ -22,6 +22,8 @@ import 'turn_actions.dart';
 import 'tts_equalizer.dart';
 import 'pdf_service.dart';
 import 'package:printing/printing.dart';
+import '../../shared/widgets/app_sheet.dart';
+import '../../app/app_colors.dart';
 
 /// Cache entry keyed by a cheap hash. The inputs are kept so a hash collision
 /// is detected rather than silently rendering the wrong diff.
@@ -290,7 +292,7 @@ class MessageBubble extends StatelessWidget {
       constraints: const BoxConstraints(maxWidth: 480),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.red.withAlpha(15),
+        color: AppColors.danger.withAlpha(15),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Column(
@@ -302,7 +304,7 @@ class MessageBubble extends StatelessWidget {
               const Icon(
                 LucideIcons.triangleAlert,
                 size: 14,
-                color: Colors.red,
+                color: AppColors.danger,
               ),
               const Gap(6),
               if (showNameBadge)
@@ -312,7 +314,7 @@ class MessageBubble extends StatelessWidget {
                     vertical: 1,
                   ),
                   decoration: BoxDecoration(
-                    color: Colors.red.withAlpha(25),
+                    color: AppColors.danger.withAlpha(25),
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(name).xSmall,
@@ -347,7 +349,7 @@ class MessageBubble extends StatelessWidget {
         .map((p) => p.text!)
         .join('\n\n');
     if (text.isEmpty) return;
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -669,7 +671,7 @@ class _TodoRow extends StatelessWidget {
     final Color color;
     if (todo.isCompleted) {
       icon = LucideIcons.check;
-      color = Colors.green;
+      color = AppColors.success;
     } else if (todo.isCancelled) {
       icon = LucideIcons.x;
       color = theme.colorScheme.mutedForeground;
@@ -722,11 +724,11 @@ class _TodoPriorityBadge extends StatelessWidget {
     final Color color;
     switch (priority) {
       case 'high':
-        color = Colors.red;
+        color = AppColors.danger;
       case 'medium':
-        color = Colors.orange;
+        color = AppColors.warning;
       case 'low':
-        color = Colors.green;
+        color = AppColors.success;
       default:
         color = theme.colorScheme.mutedForeground;
     }
@@ -1308,8 +1310,8 @@ class _ToolChipState extends ConsumerState<_ToolChip> {
   }) {
     final theme = Theme.of(context);
     final bg = isRemoved
-        ? Colors.red.withAlpha(15)
-        : Colors.green.withAlpha(15);
+        ? AppColors.danger.withAlpha(15)
+        : AppColors.success.withAlpha(15);
     return Container(
       constraints: const BoxConstraints(maxHeight: 116),
       padding: const EdgeInsets.all(10),
@@ -1448,7 +1450,7 @@ class _ToolChipState extends ConsumerState<_ToolChip> {
         TextSpan(
           text: text,
           style: TextStyle(
-            color: text.startsWith('+') ? Colors.green : Colors.red,
+            color: text.startsWith('+') ? AppColors.success : AppColors.danger,
           ),
         ),
       );
@@ -1480,7 +1482,7 @@ class _ToolChipState extends ConsumerState<_ToolChip> {
         widget.part.state == 'completed' ||
         widget.part.state == 'error' ||
         widget.part.state == 'stopped';
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -1522,7 +1524,7 @@ class _ToolChipState extends ConsumerState<_ToolChip> {
     final exitCode = metadata?['exit'];
     final status = widget.part.state ?? 'running';
 
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -1608,11 +1610,19 @@ class _StatusIcon extends StatelessWidget {
           ),
         );
       case 'completed':
-        return Icon(LucideIcons.circleCheck, size: 14, color: Colors.green);
+        return Icon(
+          LucideIcons.circleCheck,
+          size: 14,
+          color: AppColors.success,
+        );
       case 'error':
-        return Icon(LucideIcons.circleX, size: 14, color: Colors.red);
+        return Icon(LucideIcons.circleX, size: 14, color: AppColors.danger);
       case 'timeout':
-        return Icon(LucideIcons.circleAlert, size: 14, color: Colors.orange);
+        return Icon(
+          LucideIcons.circleAlert,
+          size: 14,
+          color: AppColors.warning,
+        );
       default:
         return Icon(
           LucideIcons.circle,

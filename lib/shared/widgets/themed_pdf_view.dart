@@ -47,8 +47,7 @@ class _ThemedPdfViewState extends State<ThemedPdfView> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final invert =
-        _invertOverride ??
-        (MediaQuery.platformBrightnessOf(context) == Brightness.dark);
+        _invertOverride ?? (Theme.of(context).brightness == Brightness.dark);
     final viewer = PdfViewer.data(
       widget.data,
       sourceName: widget.sourceName,

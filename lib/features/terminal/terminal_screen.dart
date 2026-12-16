@@ -129,7 +129,8 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
             autofocus: true,
             hardwareKeyboardOnly: false,
             textStyle: const xterm.TerminalStyle(
-              fontFamily: 'monospace',
+              fontFamily: 'packages/shadcn_flutter/GeistMono',
+              fontFamilyFallback: ['monospace'],
               fontSize: 14,
             ),
           ),

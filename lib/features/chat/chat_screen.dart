@@ -40,6 +40,10 @@ import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/chat_loading_skeleton.dart';
 import '../../shared/widgets/no_focus_ring.dart';
 import 'turn_actions.dart';
+import '../../shared/widgets/app_sheet.dart';
+import '../../shared/widgets/motion_widgets.dart';
+import '../../app/app_colors.dart';
+import 'file_mentions.dart';
 
 const _scrollNearBottomThreshold = 120.0;
 const _scrollPauseSlop = 8.0;
@@ -118,6 +122,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   late final Ticker _followTicker;
   Timer? _scrollSaveTimer;
   bool _scrollPositionRestored = false;
+  Set<String>? _historyIds;
+  final _arrivedIds = <String>{};
   bool _restoringScroll = false;
   double? _pendingScrollPosition;
 
@@ -138,7 +144,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _loadDraft();
     _workingAnimController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: Motion.ambient,
     );
     _followTicker = createTicker(_onFollowTick);
     _setupListenersIfNeeded();
@@ -474,6 +480,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_scrollPositionRestored && !_restoringScroll) return;
     _restoringScroll = false;
     _scrollPositionRestored = true;
+    _historyIds ??= {
+      ...ref.read(visibleMessageIdsProvider(widget.sessionId)).ids,
+    };
     if (_isNearBottom) _setFollowPaused(false);
     if (mounted) setState(() {});
   }
@@ -725,7 +734,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final selectedAgent = ref.read(selectedAgentProvider);
     final defaultAgent = ref.read(defaultAgentProvider);
     final agentLabel = selectedAgent ?? defaultAgent;
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -748,6 +757,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     Icon(LucideIcons.folderOpen, size: 16),
                     Gap(10),
                     Text('Files'),
+                  ],
+                ),
+              ),
+              const Gap(8),
+              OutlineButton(
+                onPressed: () {
+                  closeSheet(sheetContext);
+                  context.push('/session/${widget.sessionId}/diff');
+                },
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.gitCompare, size: 16),
+                    Gap(10),
+                    Text('Changes'),
+                  ],
+                ),
+              ),
+              const Gap(8),
+              OutlineButton(
+                onPressed: () {
+                  closeSheet(sheetContext);
+                  context.push('/session/${widget.sessionId}/run');
+                },
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.network, size: 16),
+                    Gap(10),
+                    Text('Run overview'),
                   ],
                 ),
               ),
@@ -897,53 +934,49 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _scrollController
         .animateTo(
           pos.maxScrollExtent,
-          duration: const Duration(milliseconds: 120),
-          curve: Curves.easeOut,
+          duration: Motion.fast,
+          curve: Motion.standard,
         )
         .whenComplete(() {
           _isAnimatingScroll = false;
         });
   }
 
-  Widget _followPill({required FollowUiState state, required double bottom}) {
+  Widget _followPill({required FollowUiState state}) {
     final scheme = Theme.of(context).colorScheme;
     final paused = state == FollowUiState.resume;
-    return Positioned(
-      right: 16,
-      bottom: bottom,
-      child: GestureDetector(
-        onTap: () {
-          Haptics.selection();
-          if (paused) {
-            _scrollToBottom();
-          } else {
-            _setFollowPaused(true);
-          }
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: scheme.muted,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (paused)
-                Icon(LucideIcons.arrowDown, size: 14, color: scheme.foreground)
-              else
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: scheme.primary,
-                    shape: BoxShape.circle,
-                  ),
+    return GestureDetector(
+      onTap: () {
+        Haptics.selection();
+        if (paused) {
+          _scrollToBottom();
+        } else {
+          _setFollowPaused(true);
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: scheme.muted,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (paused)
+              Icon(LucideIcons.arrowDown, size: 14, color: scheme.foreground)
+            else
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: scheme.primary,
+                  shape: BoxShape.circle,
                 ),
-              const Gap(8),
-              Text(paused ? 'Resume' : 'Following').small.semiBold,
-            ],
-          ),
+              ),
+            const Gap(8),
+            Text(paused ? 'Resume' : 'Following').small.semiBold,
+          ],
         ),
       ),
     );
@@ -1282,7 +1315,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Row(
             children: [
-              Icon(permissionIcon(perm.type), size: 14, color: Colors.orange),
+              Icon(
+                permissionIcon(perm.type),
+                size: 14,
+                color: AppColors.warning,
+              ),
               const Gap(8),
               Expanded(
                 child: Text(
@@ -1452,9 +1489,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     final msgId = visible[messageIndex];
                     return RepaintBoundary(
                       key: ValueKey(msgId),
-                      child: _MessageBubbleSlot(
-                        sessionId: widget.sessionId,
-                        messageId: msgId,
+                      child: ArrivalFade(
+                        animate: isMessageArrival(
+                          id: msgId,
+                          index: messageIndex,
+                          total: visible.length,
+                          history: _historyIds,
+                          played: _arrivedIds,
+                        ),
+                        onStarted: () => _arrivedIds.add(msgId),
+                        child: _MessageBubbleSlot(
+                          sessionId: widget.sessionId,
+                          messageId: msgId,
+                        ),
                       ),
                     );
                   },
@@ -1463,7 +1510,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             ),
           ),
         ),
-        if (!revealed) const Positioned.fill(child: ChatLoadingSkeleton()),
+        Positioned.fill(
+          child: IgnorePointer(
+            child: AnimatedSwitcher(
+              duration: Motion.base,
+              reverseDuration: Motion.baseExit,
+              switchInCurve: Motion.settle,
+              switchOutCurve: Motion.lift,
+              child: revealed
+                  ? const SizedBox.shrink(key: ValueKey('revealed'))
+                  : const ChatLoadingSkeleton(key: ValueKey('skeleton')),
+            ),
+          ),
+        ),
         if (_restoringScroll)
           Positioned(
             right: 16,
@@ -1514,10 +1573,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               working: working,
               followPaused: followPaused,
             );
-            if (state == FollowUiState.hidden) {
-              return const SizedBox.shrink();
-            }
-            return _followPill(state: state, bottom: _composerHeight + 12);
+            return Positioned(
+              right: 16,
+              bottom: _composerHeight + 12,
+              child: RiseSwitcher(
+                child: state == FollowUiState.hidden
+                    ? const SizedBox.shrink(key: ValueKey('hidden'))
+                    : KeyedSubtree(
+                        key: ValueKey(state),
+                        child: _followPill(state: state),
+                      ),
+              ),
+            );
           },
         ),
       ],
@@ -1735,7 +1802,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                       vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.orange.withAlpha(15),
+                      color: AppColors.warning.withAlpha(15),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Row(
@@ -1743,7 +1810,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                         const Icon(
                           LucideIcons.wifiOff,
                           size: 12,
-                          color: Colors.orange,
+                          color: AppColors.warning,
                         ),
                         const Gap(4),
                         Text('Offline — messages will be queued').xSmall,
@@ -1759,7 +1826,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.orange.withAlpha(15),
+                      color: AppColors.warning.withAlpha(15),
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Column(
@@ -1771,7 +1838,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                             const Icon(
                               LucideIcons.rotateCcw,
                               size: 14,
-                              color: Colors.orange,
+                              color: AppColors.warning,
                             ),
                             const Gap(6),
                             Expanded(child: Text(widget.retryMessage!).xSmall),
@@ -1815,7 +1882,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                           vertical: 6,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.red.withValues(alpha: 0.92),
+                          color: AppColors.danger.withValues(alpha: 0.92),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Column(
@@ -1826,7 +1893,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                                 const Icon(
                                   LucideIcons.triangleAlert,
                                   size: 14,
-                                  color: Colors.red,
+                                  color: AppColors.danger,
                                 ),
                                 const Gap(6),
                                 Expanded(child: Text(widget.error!).xSmall),
@@ -1844,7 +1911,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                                         vertical: 1,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: Colors.red.withAlpha(25),
+                                        color: AppColors.danger.withAlpha(25),
                                         borderRadius: BorderRadius.circular(4),
                                       ),
                                       child: Text(widget.errorType!).xSmall,
@@ -1929,6 +1996,10 @@ class _ComposerState extends ConsumerState<_Composer> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      FileMentionSuggestions(
+                        controller: widget.controller,
+                        sessionId: widget.sessionId,
+                      ),
                       NoFocusRing(
                         child: TextField(
                           controller: widget.controller,
@@ -1989,7 +2060,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                                     ? const Icon(
                                         LucideIcons.circleDot,
                                         size: 18,
-                                        color: Colors.red,
+                                        color: AppColors.danger,
                                       )
                                     : const Icon(LucideIcons.mic, size: 18),
                                 size: ButtonSize.small,
@@ -2099,28 +2170,47 @@ class _ComposerState extends ConsumerState<_Composer> {
                             ),
                           ),
                           const Gap(4),
-                          if (_hasText || !widget.working)
-                            IconButton.primary(
-                              icon: widget.sending
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(LucideIcons.send),
-                              size: ButtonSize.xSmall,
-                              shape: ButtonShape.circle,
-                              onPressed: widget.sending ? null : widget.onSend,
-                            )
-                          else
-                            IconButton.primary(
-                              icon: const Icon(LucideIcons.square),
-                              size: ButtonSize.xSmall,
-                              shape: ButtonShape.circle,
-                              onPressed: widget.onAbort,
-                            ),
+                          AnimatedSwitcher(
+                            duration: Motion.fast,
+                            switchInCurve: Motion.settle,
+                            switchOutCurve: Motion.lift,
+                            transitionBuilder: (child, animation) =>
+                                ScaleTransition(
+                                  scale: Tween<double>(
+                                    begin: 0.7,
+                                    end: 1,
+                                  ).animate(animation),
+                                  child: FadeTransition(
+                                    opacity: animation,
+                                    child: child,
+                                  ),
+                                ),
+                            child: _hasText || !widget.working
+                                ? IconButton.primary(
+                                    key: const ValueKey('send'),
+                                    icon: widget.sending
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(LucideIcons.send),
+                                    size: ButtonSize.xSmall,
+                                    shape: ButtonShape.circle,
+                                    onPressed: widget.sending
+                                        ? null
+                                        : widget.onSend,
+                                  )
+                                : IconButton.primary(
+                                    key: const ValueKey('stop'),
+                                    icon: const Icon(LucideIcons.square),
+                                    size: ButtonSize.xSmall,
+                                    shape: ButtonShape.circle,
+                                    onPressed: widget.onAbort,
+                                  ),
+                          ),
                         ],
                       ),
                     ],
@@ -2133,7 +2223,7 @@ class _ComposerState extends ConsumerState<_Composer> {
                       const Icon(
                         LucideIcons.circleDot,
                         size: 12,
-                        color: Colors.red,
+                        color: AppColors.danger,
                       ),
                       const Gap(6),
                       Text('Listening...').xSmall.muted,
@@ -2201,4 +2291,17 @@ class _AttachmentChip extends StatelessWidget {
 String? transcriptIdForRow(List<String> ids, int row) {
   if (ids.isEmpty || row < 0 || row >= ids.length) return null;
   return ids[ids.length - 1 - row];
+}
+
+@visibleForTesting
+bool isMessageArrival({
+  required String id,
+  required int index,
+  required int total,
+  required Set<String>? history,
+  required Set<String> played,
+}) {
+  if (history == null) return false;
+  if (history.contains(id) || played.contains(id)) return false;
+  return index >= total - 2;
 }

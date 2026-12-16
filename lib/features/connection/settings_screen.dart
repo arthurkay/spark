@@ -13,6 +13,8 @@ import '../chat/tts_cache.dart';
 import '../chat/tts_provider.dart';
 import '../local_server/local_server_provider.dart';
 import '../local_server/local_server_settings_section.dart';
+import '../../shared/widgets/app_sheet.dart';
+import '../../app/app_colors.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -43,7 +45,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   void _confirmDelete(ServerConfig config) {
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -56,7 +58,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             children: [
               Row(
                 children: [
-                  const Icon(LucideIcons.trash2, color: Colors.red),
+                  const Icon(LucideIcons.trash2, color: AppColors.danger),
                   const Gap(8),
                   const Text('Delete server').h4,
                 ],
@@ -493,7 +495,7 @@ class _VoiceTileState extends ConsumerState<_VoiceTile> {
 
   void _openPicker() {
     final controller = ref.read(ttsControllerProvider);
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,

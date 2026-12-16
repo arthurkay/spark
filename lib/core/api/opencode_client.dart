@@ -16,6 +16,7 @@ import '../models/terminal.dart';
 import '../models/vcs.dart';
 import '../../shared/chunked_async.dart';
 import 'endpoints.dart';
+import '../models/job.dart';
 
 class OpencodeApiException implements Exception {
   OpencodeApiException(this.message, {this.statusCode});
@@ -182,6 +183,7 @@ class OpencodeClient {
   Future<List<Session>> listSessions({
     String? directory,
     String? projectId,
+    bool archived = false,
     int pageSize = 200,
     int maxTotal = 1000,
   }) async {
@@ -196,7 +198,7 @@ class OpencodeClient {
               : {
                   'limit': '$pageSize',
                   'order': 'desc',
-                  'archived': 'false',
+                  'archived': '$archived',
                   'project': ?projectId,
                   if (projectId == null) 'directory': ?directory,
                 },
@@ -219,6 +221,8 @@ class OpencodeClient {
     String? title,
     String? parentID,
     String? directory,
+    String? agent,
+    List<Map<String, String>>? permissions,
   }) async {
     try {
       final res = await _dio.post<dynamic>(
@@ -227,9 +231,54 @@ class OpencodeClient {
           if (title != null) 'title': title,
           if (parentID != null) 'parentID': parentID,
           if (directory != null) 'location': {'directory': directory},
+          'agent': ?agent,
+          'permissions': ?permissions,
         },
       );
       return Session.fromJson(_dataMap(res.data) ?? const {});
+    } on DioException catch (e) {
+      _rethrow(e);
+    }
+  }
+
+  Future<List<Session>> listChildSessions(String parentId) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        Endpoints.session,
+        queryParameters: {'parentID': parentId, 'limit': '200', 'order': 'asc'},
+      );
+      return _dataList(res.data).map(Session.fromJson).toList();
+    } on DioException catch (e) {
+      _rethrow(e);
+    }
+  }
+
+  Future<List<BackgroundJob>> listJobs(String sessionId) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        Endpoints.job,
+        queryParameters: {'sessionID': sessionId, 'descendants': 'true'},
+      );
+      return _dataList(res.data).map(BackgroundJob.fromJson).toList();
+    } on DioException catch (e) {
+      _rethrow(e);
+    }
+  }
+
+  Future<void> cancelJob(String id) async {
+    try {
+      await _dio.post<dynamic>(Endpoints.jobCancel(id));
+    } on DioException catch (e) {
+      _rethrow(e);
+    }
+  }
+
+  Future<void> reloadLocation(String? directory) async {
+    try {
+      await _dio.post<dynamic>(
+        Endpoints.locationReload,
+        queryParameters: location(directory),
+      );
     } on DioException catch (e) {
       _rethrow(e);
     }
@@ -551,9 +600,12 @@ class OpencodeClient {
     }
   }
 
-  Future<List<Agent>> listAgents() async {
+  Future<List<Agent>> listAgents({String? directory}) async {
     try {
-      final res = await _dio.get<dynamic>(Endpoints.agent);
+      final res = await _dio.get<dynamic>(
+        Endpoints.agent,
+        queryParameters: location(directory),
+      );
       return _dataList(res.data).map(Agent.fromJson).toList();
     } on DioException catch (e) {
       _rethrow(e);
@@ -568,6 +620,26 @@ class OpencodeClient {
         Endpoints.fsList,
         queryParameters: {
           if (path.isNotEmpty) 'path': path,
+          ...location(directory),
+        },
+      );
+      return _dataList(res.data).map(FileNode.fromJson).toList();
+    } on DioException catch (e) {
+      _rethrow(e);
+    }
+  }
+
+  Future<List<FileNode>> findFiles(
+    String query, {
+    String? directory,
+    int limit = 20,
+  }) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        Endpoints.fsFind,
+        queryParameters: {
+          'query': query,
+          'limit': '$limit',
           ...location(directory),
         },
       );

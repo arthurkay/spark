@@ -1,4 +1,5 @@
 import 'package:shadcn_flutter/shadcn_flutter.dart';
+import '../../app/motion.dart';
 
 void showAppToast(
   BuildContext context, {
@@ -10,6 +11,8 @@ void showAppToast(
   showToast(
     context: context,
     location: ToastLocation.bottomCenter,
+    curve: Motion.settle,
+    entryDuration: Motion.slow,
     builder: (context, overlay) {
       return SurfaceCard(
         child: Basic(

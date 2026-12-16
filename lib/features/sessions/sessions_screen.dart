@@ -21,10 +21,17 @@ import '../../shared/widgets/path_utils.dart';
 import '../../shared/widgets/shimmer_loading.dart';
 import '../../shared/widgets/workspace_utils.dart';
 import '../permissions/permission_banner.dart';
+import 'project_actions.dart';
 import 'sessions_provider.dart';
 import 'workspace_provider.dart';
 import '../../shared/widgets/no_focus_ring.dart';
 import '../../shared/widgets/leading_icon_input.dart';
+import '../../shared/widgets/app_sheet.dart';
+import '../../shared/widgets/motion_widgets.dart';
+import '../../app/app_colors.dart';
+import '../../shared/widgets/empty_state.dart';
+import '../../core/api/permission_provider.dart';
+import '../agents/new_run_sheet.dart';
 
 class ProjectsScreen extends ConsumerStatefulWidget {
   const ProjectsScreen({super.key});
@@ -35,6 +42,7 @@ class ProjectsScreen extends ConsumerStatefulWidget {
 
 class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
   final _searchController = TextEditingController();
+  final _entrance = EntranceGroup();
   String _query = '';
   String _filter = 'all';
 
@@ -62,7 +70,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
   }
 
   void _confirmDelete(BuildContext context, WidgetRef ref, Session session) {
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -75,7 +83,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
             children: [
               Row(
                 children: [
-                  const Icon(LucideIcons.trash2, color: Colors.red),
+                  const Icon(LucideIcons.trash2, color: AppColors.danger),
                   const Gap(8),
                   const Text('Delete session').h4,
                 ],
@@ -124,7 +132,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
 
   void _showProjectMenu(BuildContext context, WidgetRef ref, Project project) {
     if (project.isGlobal) return;
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -142,7 +150,13 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                   closeSheet(sheetContext);
                   _renameProject(context, ref, project);
                 },
-                child: const Text('Rename'),
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.pencil, size: 16),
+                    Gap(10),
+                    Text('Rename'),
+                  ],
+                ),
               ),
               const Gap(8),
               OutlineButton(
@@ -152,13 +166,151 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                     '/workspace/${Uri.encodeComponent(project.worktree)}/browse',
                   );
                 },
-                child: const Text('Open files'),
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.folderOpen, size: 16),
+                    Gap(10),
+                    Text('Open files'),
+                  ],
+                ),
+              ),
+              const Gap(8),
+              OutlineButton(
+                onPressed: () {
+                  closeSheet(sheetContext);
+                  openNewRunSheet(context, project.worktree);
+                },
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.play, size: 16),
+                    Gap(10),
+                    Text('Start a run'),
+                  ],
+                ),
+              ),
+              const Gap(8),
+              OutlineButton(
+                onPressed: () {
+                  closeSheet(sheetContext);
+                  context.push(
+                    '/workspace/${Uri.encodeComponent(project.worktree)}/agents',
+                  );
+                },
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.bot, size: 16),
+                    Gap(10),
+                    Text('Agents'),
+                  ],
+                ),
+              ),
+              const Gap(8),
+              OutlineButton(
+                onPressed: () {
+                  closeSheet(sheetContext);
+                  _confirmDeleteProject(context, ref, project);
+                },
+                child: const Row(
+                  children: [
+                    Icon(LucideIcons.trash2, size: 16, color: AppColors.danger),
+                    Gap(10),
+                    Text(
+                      'Delete project',
+                      style: TextStyle(color: AppColors.danger),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  void _confirmDeleteProject(
+    BuildContext context,
+    WidgetRef ref,
+    Project project,
+  ) {
+    final name = project.name?.trim().isNotEmpty == true
+        ? project.name!
+        : project.worktree.split('/').where((s) => s.isNotEmpty).lastOrNull ??
+              project.worktree;
+    openAppSheet(
+      context: context,
+      position: OverlayPosition.bottom,
+      barrierDismissible: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(LucideIcons.trash2, color: AppColors.danger),
+                  const Gap(8),
+                  const Text('Delete project').h4,
+                ],
+              ),
+              const Gap(12),
+              Text(
+                'This permanently deletes every session in "$name" and '
+                'removes the project from Spark. This cannot be undone.',
+              ).muted,
+              const Gap(8),
+              Text(
+                'The folder ${compactPath(project.worktree)} and its files '
+                'stay on the server. Starting a session there brings the '
+                'project back.',
+              ).muted.small,
+              const Gap(20),
+              DestructiveButton(
+                onPressed: () {
+                  closeSheet(sheetContext);
+                  _deleteProject(context, ref, project, name);
+                },
+                child: const Text('Delete project'),
+              ),
+              const Gap(8),
+              OutlineButton(
+                onPressed: () => closeSheet(sheetContext),
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _deleteProject(
+    BuildContext context,
+    WidgetRef ref,
+    Project project,
+    String name,
+  ) async {
+    Haptics.commit();
+    try {
+      final count = await removeProject(ref, project);
+      if (!context.mounted) return;
+      showAppToast(
+        context,
+        title: 'Deleted $name',
+        description: count == 1
+            ? '1 session removed'
+            : '$count sessions removed',
+      );
+    } on OpencodeApiException catch (e) {
+      if (!context.mounted) return;
+      showAppToast(
+        context,
+        title: 'Failed to delete project',
+        description: e.message,
+      );
+    }
   }
 
   Future<void> _renameProject(
@@ -169,7 +321,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
     final controller = TextEditingController(
       text: project.worktree.split('/').last,
     );
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -313,15 +465,19 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
         itemCount: projects.length,
         itemBuilder: (context, index) {
           final project = projects[index];
-          return _WorkspaceTile(
-            project: project,
-            sessions: const [],
-            onCreateSession: (ctx) => _createSession(
-              ctx,
-              ref,
-              directory: project.isGlobal ? null : project.worktree,
+          return EntranceItem(
+            group: _entrance,
+            index: index,
+            child: _WorkspaceTile(
+              project: project,
+              sessions: const [],
+              onCreateSession: (ctx) => _createSession(
+                ctx,
+                ref,
+                directory: project.isGlobal ? null : project.worktree,
+              ),
+              onShowProjectMenu: (ctx) => _showProjectMenu(ctx, ref, project),
             ),
-            onShowProjectMenu: (ctx) => _showProjectMenu(ctx, ref, project),
           );
         },
       ),
@@ -332,7 +488,7 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
   Widget build(BuildContext context) {
     final ref = this.ref;
     final sessionsAsync = ref.watch(allSessionsProvider);
-    final projectsAsync = ref.watch(projectsProvider);
+    final projectsAsync = ref.watch(visibleProjectsProvider);
     final activeSessions = ref.watch(sessionActivityProvider);
     ref.listen<AsyncValue<OpencodeEvent>>(eventStreamProvider, (prev, next) {
       final event = next.value;
@@ -457,6 +613,8 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                   sliver: const SliverToBoxAdapter(child: PermissionBanner()),
                 ),
                 const SliverToBoxAdapter(child: Gap(12)),
+                if (_query.trim().isEmpty && _filter == 'all')
+                  const SliverToBoxAdapter(child: _RecentStrip()),
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                   sliver: SliverToBoxAdapter(child: const Text('Projects').h4),
@@ -553,22 +711,30 @@ class _ProjectsScreenState extends ConsumerState<ProjectsScreen> {
                                                     .lastOrNull ??
                                                 group.project.worktree);
                                 final displaySessions = group.sessions;
-                                return _WorkspaceTile(
-                                  key: ValueKey(group.project.worktree),
-                                  project: group.project,
-                                  titleOverride: name,
-                                  sessions: displaySessions,
-                                  onCreateSession: (ctx) => _createSession(
-                                    ctx,
-                                    ref,
-                                    directory: group.project.isGlobal
-                                        ? null
-                                        : group.project.worktree,
+                                return EntranceItem(
+                                  group: _entrance,
+                                  index: index,
+                                  child: _WorkspaceTile(
+                                    key: ValueKey(group.project.worktree),
+                                    project: group.project,
+                                    titleOverride: name,
+                                    sessions: displaySessions,
+                                    onCreateSession: (ctx) => _createSession(
+                                      ctx,
+                                      ref,
+                                      directory: group.project.isGlobal
+                                          ? null
+                                          : group.project.worktree,
+                                    ),
+                                    onDeleteSession: (s) =>
+                                        _confirmDelete(context, ref, s),
+                                    onShowProjectMenu: (ctx) =>
+                                        _showProjectMenu(
+                                          ctx,
+                                          ref,
+                                          group.project,
+                                        ),
                                   ),
-                                  onDeleteSession: (s) =>
-                                      _confirmDelete(context, ref, s),
-                                  onShowProjectMenu: (ctx) =>
-                                      _showProjectMenu(ctx, ref, group.project),
                                 );
                               }
                               return Padding(
@@ -654,7 +820,7 @@ class _SessionTile extends ConsumerWidget {
   void _showSessionMenu(BuildContext context, WidgetRef ref) {
     final client = ref.read(opencodeClientProvider);
     if (client == null) return;
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -725,7 +891,7 @@ class _SessionTile extends ConsumerWidget {
 
   Future<void> _renameSession(BuildContext context, WidgetRef ref) async {
     final controller = TextEditingController(text: session.title ?? '');
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -783,64 +949,99 @@ class _SessionTile extends ConsumerWidget {
         : 'Untitled session';
     final busy = ref.watch(sessionBusyProvider(session.id));
     final theme = Theme.of(context);
-    return GestureDetector(
-      onTap: () {
-        Haptics.selection();
-        onTap();
+    return Dismissible(
+      key: ValueKey('swipe-${session.id}'),
+      direction: DismissDirection.endToStart,
+      confirmDismiss: (_) async {
+        Haptics.commit();
+        await _archiveSession(context, ref);
+        return false;
       },
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 14),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(color: theme.colorScheme.border, width: 0.5),
-          ),
-        ),
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        color: theme.colorScheme.muted,
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            // A session is a conversation, not a directory — folder rows nested
-            // under a folder row made sessions read as subfolders of the project.
-            // Same icon the empty states already use for conversations.
-            Icon(
-              LucideIcons.messagesSquare,
-              size: 20,
-              color: theme.colorScheme.foreground,
-            ),
-            const Gap(12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            Text('Archive').small.semiBold,
+            const Gap(8),
+            const Icon(LucideIcons.archive, size: 18),
+          ],
+        ),
+      ),
+      child: ColoredBox(
+        color: theme.colorScheme.background,
+        child: PressLift(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              Haptics.selection();
+              onTap();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              decoration: BoxDecoration(
+                border: Border(
+                  bottom: BorderSide(
+                    color: theme.colorScheme.border,
+                    width: 0.5,
+                  ),
+                ),
+              ),
+              child: Row(
                 children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w500,
-                      fontSize: 15,
+                  // A session is a conversation, not a directory — folder rows nested
+                  // under a folder row made sessions read as subfolders of the project.
+                  // Same icon the empty states already use for conversations.
+                  Icon(
+                    LucideIcons.messagesSquare,
+                    size: 20,
+                    color: theme.colorScheme.foreground,
+                  ),
+                  const Gap(12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w500,
+                            fontSize: 15,
+                          ),
+                        ),
+                        if (session.directory != null) ...[
+                          const Gap(2),
+                          Text(
+                            compactPath(session.directory!),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: theme.colorScheme.mutedForeground,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  if (session.directory != null) ...[
-                    const Gap(2),
-                    Text(
-                      compactPath(session.directory!),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ).muted.small,
-                  ],
+                  const Gap(8),
+                  if (busy) const SecondaryBadge(child: Text('working')),
+                  GestureDetector(
+                    onTap: () => _showSessionMenu(context, ref),
+                    child: Icon(
+                      LucideIcons.ellipsisVertical,
+                      size: 16,
+                      color: theme.colorScheme.mutedForeground,
+                    ),
+                  ),
                 ],
               ),
             ),
-            const Gap(8),
-            if (busy) const SecondaryBadge(child: Text('working')),
-            GestureDetector(
-              onTap: () => _showSessionMenu(context, ref),
-              child: Icon(
-                LucideIcons.ellipsisVertical,
-                size: 16,
-                color: theme.colorScheme.mutedForeground,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -996,7 +1197,14 @@ class _WorkspaceTileState extends ConsumerState<_WorkspaceTile> {
                       ],
                     ),
                   ),
-                  if (count > 0) Text('$count').small.muted,
+                  if (count > 0)
+                    Text(
+                      '$count',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: theme.colorScheme.mutedForeground,
+                      ),
+                    ),
                   const Gap(8),
                   if (_expanded || count == 0)
                     GestureDetector(
@@ -1080,16 +1288,14 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(LucideIcons.messagesSquare, size: 48).iconMutedForeground,
-          const Gap(16),
-          const Text('No workspaces yet').h4,
-          const Gap(8),
-          const Text('Connect to a server to see its workspaces.').muted,
-        ],
+    return Padding(
+      padding: const EdgeInsets.only(top: 48),
+      child: EmptyState(
+        icon: LucideIcons.folderGit2,
+        title: 'No projects yet',
+        message: 'Pick a folder on the server to start your first session.',
+        actionLabel: 'New project',
+        onAction: () => context.push('/new-session'),
       ),
     );
   }
@@ -1103,18 +1309,14 @@ class _ErrorState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(LucideIcons.triangleAlert, size: 48).iconMutedForeground,
-          const Gap(16),
-          const Text('Failed to load sessions').h4,
-          const Gap(8),
-          Text(message).muted.textCenter,
-          const Gap(24),
-          PrimaryButton(onPressed: onRetry, child: const Text('Retry')),
-        ],
+    return Padding(
+      padding: const EdgeInsets.only(top: 48),
+      child: EmptyState(
+        icon: LucideIcons.triangleAlert,
+        title: 'Could not load sessions',
+        message: message,
+        actionLabel: 'Retry',
+        onAction: onRetry,
       ),
     );
   }
@@ -1181,7 +1383,7 @@ class _ServerSwitcher extends ConsumerWidget {
   ) {
     final managerState = ref.read(serverManagerProvider);
     final activeId = managerState.activeId;
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,
@@ -1285,6 +1487,143 @@ class _FilterChip extends StatelessWidget {
                 ? Theme.of(context).colorScheme.background
                 : Theme.of(context).colorScheme.foreground,
             fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String sessionTimeAgo(int? millis, {DateTime? now}) {
+  if (millis == null || millis <= 0) return '';
+  final diff = (now ?? DateTime.now()).difference(
+    DateTime.fromMillisecondsSinceEpoch(millis),
+  );
+  if (diff.inMinutes < 1) return 'just now';
+  if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+  if (diff.inHours < 24) return '${diff.inHours}h ago';
+  if (diff.inDays < 7) return '${diff.inDays}d ago';
+  return '${diff.inDays ~/ 7}w ago';
+}
+
+class _RecentStrip extends ConsumerWidget {
+  const _RecentStrip();
+
+  static const _max = 6;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final sessions = ref.watch(allSessionsProvider).value ?? const <Session>[];
+    if (sessions.length < 2) return const SizedBox.shrink();
+    final recent = sessions.take(_max).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          child: const Text('Recent').h4,
+        ),
+        SizedBox(
+          height: 92,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            itemCount: recent.length,
+            separatorBuilder: (_, _) => const Gap(10),
+            itemBuilder: (context, index) =>
+                _RecentCard(session: recent[index]),
+          ),
+        ),
+        const Gap(20),
+      ],
+    );
+  }
+}
+
+class _RecentCard extends ConsumerWidget {
+  const _RecentCard({required this.session});
+
+  final Session session;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final busy = ref.watch(sessionBusyProvider(session.id));
+    final needsApproval = ref.watch(
+      pendingPermissionsProvider.select(
+        (pending) => pending.values.any((p) => p.sessionID == session.id),
+      ),
+    );
+    final title = session.title?.trim().isNotEmpty == true
+        ? session.title!
+        : 'Untitled session';
+    final project =
+        session.directory?.split('/').where((s) => s.isNotEmpty).lastOrNull ??
+        '';
+    final (statusLabel, statusColor) = needsApproval
+        ? ('Needs approval', AppColors.warning)
+        : busy
+        ? ('Working', scheme.primary)
+        : (
+            sessionTimeAgo(session.time?.updated ?? session.time?.created),
+            scheme.mutedForeground,
+          );
+    return PressLift(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          Haptics.selection();
+          context.push('/session/${session.id}');
+        },
+        child: Container(
+          width: 200,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: scheme.card,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: scheme.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ).small.semiBold,
+              const Spacer(),
+              Row(
+                children: [
+                  if (needsApproval || busy) ...[
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: statusColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const Gap(6),
+                  ],
+                  Expanded(
+                    child: Text(
+                      project.isEmpty || needsApproval || busy
+                          ? statusLabel
+                          : statusLabel.isEmpty
+                          ? project
+                          : '$project · $statusLabel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: needsApproval || busy
+                            ? statusColor
+                            : scheme.mutedForeground,
+                      ),
+                    ).xSmall,
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),

@@ -13,6 +13,7 @@ import '../models/models_provider.dart';
 import 'chat_provider.dart';
 import 'tts_equalizer.dart';
 import 'tts_provider.dart';
+import '../../app/motion.dart';
 
 /// What the conversation loop is doing. One phase at a time, in a cycle:
 /// listening → sending/waiting → speaking → listening…
@@ -237,10 +238,7 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
     });
     // A conversation is hands-free by definition; the screen stays on.
     WakelockPlus.enable();
-    _thinkingPulse = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1100),
-    );
+    _thinkingPulse = AnimationController(vsync: this, duration: Motion.ambient);
     _start();
   }
 
@@ -494,9 +492,7 @@ class _VoiceModeScreenState extends ConsumerState<VoiceModeScreen>
                   ? AnimatedBuilder(
                       animation: _thinkingPulse,
                       builder: (context, child) {
-                        final t = Curves.easeInOut.transform(
-                          _thinkingPulse.value,
-                        );
+                        final t = Motion.inOut.transform(_thinkingPulse.value);
                         return Transform.scale(
                           scale: 0.88 + 0.18 * t,
                           child: Opacity(

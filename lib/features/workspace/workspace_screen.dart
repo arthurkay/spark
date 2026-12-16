@@ -19,6 +19,7 @@ import 'editor_pane.dart';
 import 'file_tree.dart';
 import 'quick_open.dart';
 import 'workspace_providers.dart';
+import '../../shared/widgets/app_sheet.dart';
 
 class WorkspaceScreen extends ConsumerStatefulWidget {
   const WorkspaceScreen({super.key, required this.sessionId});
@@ -211,7 +212,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       return;
     }
 
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,

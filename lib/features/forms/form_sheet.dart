@@ -11,9 +11,12 @@ import '../../shared/haptics.dart';
 import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/sheet_keyboard_padding.dart';
 import '../../shared/widgets/no_focus_ring.dart';
+import '../../shared/widgets/app_sheet.dart';
+import '../../shared/widgets/motion_widgets.dart';
+import '../../app/app_colors.dart';
 
 void openFormSheet(BuildContext context, FormRequest form) {
-  openSheetOverlay(
+  openAppSheet(
     context: context,
     position: OverlayPosition.bottom,
     barrierDismissible: true,
@@ -276,7 +279,7 @@ class _FieldView extends StatelessWidget {
       _input(context),
       if (error != null) ...[
         const Gap(4),
-        Text(error!, style: const TextStyle(color: Colors.red)).xSmall,
+        Text(error!, style: const TextStyle(color: AppColors.danger)).xSmall,
       ],
     ];
     return Column(
@@ -543,49 +546,52 @@ class FormBanner extends ConsumerWidget {
       alignment: Alignment.topCenter,
       child: forms.isEmpty
           ? const SizedBox(width: double.infinity)
-          : Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.muted,
-                border: Border(
-                  bottom: BorderSide(
-                    color: Theme.of(context).colorScheme.border,
+          : AttentionPulse(
+              token: forms.length,
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.muted,
+                  border: Border(
+                    bottom: BorderSide(
+                      color: Theme.of(context).colorScheme.border,
+                    ),
                   ),
                 ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final form in forms)
-                    SurfaceCard(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Row(
-                          children: [
-                            Icon(
-                              form.isQuestion
-                                  ? LucideIcons.circleHelp
-                                  : LucideIcons.clipboardList,
-                              size: 18,
-                            ),
-                            const Gap(8),
-                            Expanded(
-                              child: Text(_summary(form)).semiBold.small,
-                            ),
-                            const Gap(8),
-                            PrimaryButton(
-                              size: ButtonSize.small,
-                              onPressed: () {
-                                Haptics.selection();
-                                openFormSheet(context, form);
-                              },
-                              child: const Text('Respond'),
-                            ),
-                          ],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final form in forms)
+                      SurfaceCard(
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Icon(
+                                form.isQuestion
+                                    ? LucideIcons.circleHelp
+                                    : LucideIcons.clipboardList,
+                                size: 18,
+                              ),
+                              const Gap(8),
+                              Expanded(
+                                child: Text(_summary(form)).semiBold.small,
+                              ),
+                              const Gap(8),
+                              PrimaryButton(
+                                size: ButtonSize.small,
+                                onPressed: () {
+                                  Haptics.selection();
+                                  openFormSheet(context, form);
+                                },
+                                child: const Text('Respond'),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
     );

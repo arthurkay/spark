@@ -8,10 +8,15 @@ import '../../core/models/file_node.dart';
 import '../../shared/haptics.dart';
 import '../../shared/widgets/app_toast.dart';
 import '../../shared/widgets/path_utils.dart';
+import 'project_actions.dart';
 import 'sessions_provider.dart';
+import '../../shared/widgets/sheet_keyboard_padding.dart';
 import 'workspace_provider.dart';
 import '../../shared/widgets/no_focus_ring.dart';
 import '../../shared/widgets/leading_icon_input.dart';
+import '../../shared/widgets/app_sheet.dart';
+import '../../shared/widgets/motion_widgets.dart';
+import '../../shared/widgets/empty_state.dart';
 
 final _dirsProvider = FutureProvider.family<List<FileNode>, _DirQuery>((
   ref,
@@ -54,6 +59,8 @@ class _DirectoryBrowserScreenState
     extends ConsumerState<DirectoryBrowserScreen> {
   late String _currentDir;
   final _pathController = TextEditingController();
+  bool _creatingProject = false;
+  final _entrance = EntranceGroup();
 
   @override
   void initState() {
@@ -85,6 +92,7 @@ class _DirectoryBrowserScreenState
   void _navigateInto(String dirName) {
     Haptics.selection();
     final base = _currentDir.endsWith('/') ? _currentDir : '$_currentDir/';
+    _entrance.reset();
     setState(() {
       _currentDir = '$base$dirName';
       _pathController.text = _currentDir;
@@ -93,6 +101,7 @@ class _DirectoryBrowserScreenState
 
   void _navigateUp() {
     Haptics.selection();
+    _entrance.reset();
     setState(() {
       _currentDir = _parentDir;
       _pathController.text = _currentDir;
@@ -125,6 +134,114 @@ class _DirectoryBrowserScreenState
     }
   }
 
+  Future<void> _promptNewProject() async {
+    final controller = TextEditingController();
+    String? name;
+    String? error;
+    await openAppSheet(
+      context: context,
+      position: OverlayPosition.bottom,
+      barrierDismissible: true,
+      builder: (sheetContext) => SheetKeyboardPadding(
+        child: SafeArea(
+          child: StatefulBuilder(
+            builder: (sheetContext, setSheetState) {
+              void submit() {
+                final problem = validateProjectName(controller.text);
+                if (problem != null) {
+                  setSheetState(() => error = problem);
+                  return;
+                }
+                name = controller.text.trim();
+                closeSheet(sheetContext);
+              }
+
+              return Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(LucideIcons.folderGit2),
+                        const Gap(8),
+                        const Text('New project').h4,
+                      ],
+                    ),
+                    const Gap(4),
+                    Text(
+                      'Creates a folder in ${compactPath(_currentDir)}, '
+                      'initializes git and starts a session.',
+                    ).muted.small,
+                    const Gap(12),
+                    NoFocusRing(
+                      child: TextField(
+                        controller: controller,
+                        autofocus: true,
+                        placeholder: const Text('Project name'),
+                        onChanged: (_) {
+                          if (error != null) {
+                            setSheetState(() => error = null);
+                          }
+                        },
+                        onSubmitted: (_) => submit(),
+                      ),
+                    ),
+                    if (error != null) ...[
+                      const Gap(6),
+                      Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(sheetContext).colorScheme.destructive,
+                        ),
+                      ).xSmall,
+                    ],
+                    const Gap(16),
+                    PrimaryButton(
+                      onPressed: submit,
+                      child: const Text('Create project'),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    ).future;
+    final chosen = name;
+    if (chosen == null || !mounted) return;
+    await _createProject(chosen);
+  }
+
+  Future<void> _createProject(String name) async {
+    final client = ref.read(opencodeClientProvider);
+    if (client == null || _creatingProject) return;
+    setState(() => _creatingProject = true);
+    try {
+      final session = await createProject(
+        client,
+        parent: _currentDir,
+        name: name,
+      );
+      ref.read(projectsRefreshProvider.notifier).state++;
+      ref.read(sessionsRefreshProvider.notifier).state++;
+      if (!mounted) return;
+      showAppToast(context, title: 'Created project $name');
+      context.go('/session/${session.id}');
+    } on OpencodeApiException catch (e) {
+      if (!mounted) return;
+      showAppToast(
+        context,
+        title: 'Failed to create project',
+        description: e.message,
+      );
+    } finally {
+      if (mounted) setState(() => _creatingProject = false);
+    }
+  }
+
   Widget _buildPathBar() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
@@ -145,7 +262,7 @@ class _DirectoryBrowserScreenState
 
   Widget _buildProjectChips() {
     final theme = Theme.of(context);
-    final projectsAsync = ref.watch(projectsProvider);
+    final projectsAsync = ref.watch(visibleProjectsProvider);
     return projectsAsync.when(
       loading: () => const SizedBox.shrink(),
       error: (_, __) => const SizedBox.shrink(),
@@ -262,23 +379,10 @@ class _DirectoryBrowserScreenState
               ),
               data: (dirs) {
                 if (dirs.isEmpty && !canGoUp) {
-                  return Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          LucideIcons.folderOpen,
-                          size: 40,
-                          color: theme.colorScheme.mutedForeground,
-                        ),
-                        const Gap(12),
-                        const Text('Empty directory').h4,
-                        const Gap(4),
-                        const Text(
-                          'Type a path above or pick a project.',
-                        ).muted,
-                      ],
-                    ),
+                  return const EmptyState(
+                    icon: LucideIcons.folderOpen,
+                    title: 'No folders here',
+                    message: 'Type a path above or pick a project.',
                   );
                 }
                 return ListView.separated(
@@ -311,31 +415,35 @@ class _DirectoryBrowserScreenState
                       );
                     }
                     final node = dirs[canGoUp ? index - 1 : index];
-                    return GhostButton(
-                      alignment: Alignment.centerLeft,
-                      onPressed: () => _navigateInto(node.name),
-                      child: Row(
-                        children: [
-                          Icon(
-                            LucideIcons.folder,
-                            size: 20,
-                            color: theme.colorScheme.mutedForeground,
-                          ),
-                          const Gap(12),
-                          Expanded(
-                            child: Text(
-                              node.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 15),
+                    return EntranceItem(
+                      group: _entrance,
+                      index: index,
+                      child: GhostButton(
+                        alignment: Alignment.centerLeft,
+                        onPressed: () => _navigateInto(node.name),
+                        child: Row(
+                          children: [
+                            Icon(
+                              LucideIcons.folder,
+                              size: 20,
+                              color: theme.colorScheme.mutedForeground,
                             ),
-                          ),
-                          Icon(
-                            LucideIcons.chevronRight,
-                            size: 16,
-                            color: theme.colorScheme.mutedForeground,
-                          ),
-                        ],
+                            const Gap(12),
+                            Expanded(
+                              child: Text(
+                                node.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 15),
+                              ),
+                            ),
+                            Icon(
+                              LucideIcons.chevronRight,
+                              size: 16,
+                              color: theme.colorScheme.mutedForeground,
+                            ),
+                          ],
+                        ),
                       ),
                     );
                   },
@@ -370,6 +478,15 @@ class _DirectoryBrowserScreenState
                   PrimaryButton(
                     onPressed: _startSession,
                     child: const Text('Start session here'),
+                  ),
+                  const Gap(8),
+                  OutlineButton(
+                    onPressed: _creatingProject ? null : _promptNewProject,
+                    child: Text(
+                      _creatingProject
+                          ? 'Creating project...'
+                          : 'New project here',
+                    ),
                   ),
                 ],
               ),

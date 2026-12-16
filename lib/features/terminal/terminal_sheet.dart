@@ -5,6 +5,7 @@ import 'package:xterm/xterm.dart' as xterm;
 import '../chat/chat_provider.dart';
 import 'terminal_provider.dart';
 import 'terminal_toolbar.dart';
+import '../../shared/widgets/app_sheet.dart';
 
 class TerminalSheet extends ConsumerStatefulWidget {
   const TerminalSheet({super.key, this.directory, this.sessionId});
@@ -150,7 +151,8 @@ class _TerminalSheetState extends ConsumerState<TerminalSheet> {
             autofocus: true,
             hardwareKeyboardOnly: false,
             textStyle: const xterm.TerminalStyle(
-              fontFamily: 'monospace',
+              fontFamily: 'packages/shadcn_flutter/GeistMono',
+              fontFamilyFallback: ['monospace'],
               fontSize: 14,
             ),
           ),
@@ -166,7 +168,8 @@ void openTerminalSheet(
   String? directory,
   String? sessionId,
 }) {
-  openSheetOverlay(
+  openAppSheet(
+    draggable: false,
     context: context,
     position: OverlayPosition.bottom,
     barrierDismissible: true,

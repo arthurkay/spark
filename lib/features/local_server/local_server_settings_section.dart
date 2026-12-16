@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
 import 'local_server_provider.dart';
+import '../../shared/widgets/app_sheet.dart';
 
 class LocalServerSettingsSection extends ConsumerWidget {
   const LocalServerSettingsSection({super.key});
@@ -186,7 +187,7 @@ class LocalServerSettingsSection extends ConsumerWidget {
   }
 
   void _openLogs(BuildContext context, LocalServerState state) {
-    openSheetOverlay(
+    openAppSheet(
       context: context,
       position: OverlayPosition.bottom,
       barrierDismissible: true,

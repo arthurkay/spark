@@ -7,10 +7,13 @@ import '../core/api/providers.dart';
 import '../core/api/sse_client.dart';
 import '../features/sessions/sessions_provider.dart';
 import '../features/sessions/workspace_provider.dart';
+import '../features/sessions/project_actions.dart';
 import '../shared/widgets/workspace_utils.dart';
 import 'motion.dart';
 
 const double desktopBreakpoint = 1024;
+
+const double twoPaneBreakpoint = 840;
 
 String? sessionIdFromPath(String path) {
   return RegExp(r'^/session/([^/]+)').firstMatch(path)?.group(1);
@@ -53,7 +56,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
   Widget build(BuildContext context) {
     final ref = this.ref;
     final width = MediaQuery.sizeOf(context).width;
-    if (width < desktopBreakpoint) return widget.child;
+    if (width < twoPaneBreakpoint) return widget.child;
 
     final hasServers = ref.watch(serverManagerProvider).configs.isNotEmpty;
     if (!hasServers) return widget.child;
@@ -74,7 +77,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
     });
 
     final sessionsAsync = ref.watch(allSessionsProvider);
-    final projectsAsync = ref.watch(projectsProvider);
+    final projectsAsync = ref.watch(visibleProjectsProvider);
     final busyIds = ref.watch(sessionActivityProvider);
     final theme = Theme.of(context);
     final selectedSessionId = _selectedSessionId;

@@ -6,6 +6,7 @@ import '../../core/models/file_node.dart';
 import '../../shared/haptics.dart';
 import 'workspace_providers.dart';
 import '../../shared/widgets/no_focus_ring.dart';
+import '../../shared/widgets/app_sheet.dart';
 
 void openQuickOpen({
   required BuildContext context,
@@ -14,7 +15,7 @@ void openQuickOpen({
   required ValueChanged<FileNode> onOpen,
 }) {
   FocusManager.instance.primaryFocus?.unfocus();
-  openSheetOverlay(
+  openAppSheet(
     context: context,
     position: OverlayPosition.bottom,
     barrierDismissible: true,

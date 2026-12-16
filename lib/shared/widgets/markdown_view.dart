@@ -2,11 +2,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:markdown/markdown.dart' as md;
-import 'package:shadcn_flutter/shadcn_flutter.dart' show LucideIcons;
+import 'package:shadcn_flutter/shadcn_flutter.dart' show LucideIcons, Theme;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data_uri_cache.dart';
 import 'code_highlight_view.dart';
+import 'code_viewer_sheet.dart';
+import '../../app/motion.dart';
 
 /// A fresh Document per parse.
 ///
@@ -25,7 +27,7 @@ class MarkdownView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final baseStyle = textStyle ?? const TextStyle(fontSize: 15, height: 1.6);
     final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     final styleKey =
@@ -318,6 +320,44 @@ class _MarkdownRenderer {
     );
   }
 
+  static const _blockTags = {
+    'p',
+    'ul',
+    'ol',
+    'pre',
+    'blockquote',
+    'table',
+    'hr',
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'h6',
+  };
+
+  List<Widget> _listItemContent(md.Element item) {
+    final content = <Widget>[];
+    var run = <InlineSpan>[];
+    void flush() {
+      if (run.isEmpty) return;
+      content.add(Text.rich(TextSpan(children: run, style: baseStyle)));
+      run = <InlineSpan>[];
+    }
+
+    for (final child in item.children ?? const <md.Node>[]) {
+      if (child is md.Element && _blockTags.contains(child.tag)) {
+        flush();
+        final widget = _visit(child);
+        if (widget != null) content.add(widget);
+      } else {
+        run.add(_inline(child, baseStyle));
+      }
+    }
+    flush();
+    return content;
+  }
+
   Widget _list(md.Element element, bool ordered) {
     final items = element.children ?? [];
     final widgets = <Widget>[];
@@ -326,8 +366,7 @@ class _MarkdownRenderer {
       if (item is! md.Element || item.tag != 'li') continue;
       final marker = ordered ? '$index.' : '•';
       index++;
-      final content =
-          item.children?.map(_visit).whereType<Widget>().toList() ?? [];
+      final content = _listItemContent(item);
       widgets.add(
         Padding(
           padding: const EdgeInsets.only(bottom: 4),
@@ -579,50 +618,92 @@ class _CopyableCode extends StatefulWidget {
 
 class _CopyableCodeState extends State<_CopyableCode> {
   bool _copied = false;
+  bool _wrap = false;
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: widget.code));
     if (!mounted) return;
     setState(() => _copied = true);
-    Future.delayed(const Duration(seconds: 2), () {
+    Future.delayed(Motion.feedbackHold, () {
       if (mounted) setState(() => _copied = false);
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = MediaQuery.platformBrightnessOf(context) == Brightness.dark;
-    return Stack(
-      children: [
-        CodeHighlightView(
-          code: widget.code,
-          language: widget.language,
-          lineNumbers: false,
-        ),
-        Positioned(
-          top: 6,
-          right: 6,
-          child: GestureDetector(
-            onTap: _copy,
-            child: Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xff3f4451).withAlpha(180)
-                    : const Color(0xffe2e8f0).withAlpha(180),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Icon(
-                _copied ? LucideIcons.check : LucideIcons.copy,
-                size: 12,
-                color: isDark
-                    ? const Color(0xffa0aec0)
-                    : const Color(0xff64748b),
-              ),
-            ),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final headerColor = isDark
+        ? const Color(0xff21252b)
+        : const Color(0xffeef1f5);
+    final iconColor = isDark
+        ? const Color(0xffa0aec0)
+        : const Color(0xff64748b);
+    final language = widget.language;
+
+    Widget action(IconData icon, VoidCallback onTap, {bool active = false}) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+          child: Icon(
+            icon,
+            size: 14,
+            color: active ? Theme.of(context).colorScheme.primary : iconColor,
           ),
         ),
-      ],
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            color: headerColor,
+            padding: const EdgeInsets.only(left: 12, right: 5),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    language == null || language.isEmpty ? 'code' : language,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: iconColor,
+                      fontFamily: CodeHighlightView.monoFamilies.first,
+                    ),
+                  ),
+                ),
+                action(
+                  LucideIcons.wrapText,
+                  () => setState(() => _wrap = !_wrap),
+                  active: _wrap,
+                ),
+                action(
+                  LucideIcons.maximize2,
+                  () => openCodeViewer(
+                    context,
+                    code: widget.code,
+                    language: language,
+                  ),
+                ),
+                action(_copied ? LucideIcons.check : LucideIcons.copy, _copy),
+              ],
+            ),
+          ),
+          CodeHighlightView(
+            code: widget.code,
+            language: language,
+            lineNumbers: false,
+            wrap: _wrap,
+            borderRadius: BorderRadius.zero,
+          ),
+        ],
+      ),
     );
   }
 }

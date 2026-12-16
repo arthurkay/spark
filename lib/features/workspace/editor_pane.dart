@@ -136,7 +136,7 @@ class _EditorPaneState extends State<EditorPane> {
   }
 
   CodeHighlightTheme? _codeTheme(BuildContext context) {
-    final brightness = MediaQuery.platformBrightnessOf(context);
+    final brightness = Theme.of(context).brightness;
     final lang = CodeHighlightView.detectLanguage(null, widget.path);
     final themeMap = brightness == Brightness.dark
         ? dark.atomOneDarkTheme

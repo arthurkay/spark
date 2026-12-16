@@ -12,6 +12,7 @@ import '../../core/storage/settings_provider.dart';
 import '../../shared/widgets/code_highlight_view.dart';
 import 'permission_sheet.dart';
 import 'permission_utils.dart';
+import '../../shared/widgets/motion_widgets.dart';
 
 class PermissionBanner extends ConsumerWidget {
   const PermissionBanner({super.key, this.onOpenSession});
@@ -30,7 +31,10 @@ class PermissionBanner extends ConsumerWidget {
       alignment: Alignment.topCenter,
       child: requests.isEmpty
           ? const SizedBox(width: double.infinity)
-          : _bannerBody(context, requests),
+          : AttentionPulse(
+              token: requests.length,
+              child: _bannerBody(context, requests),
+            ),
     );
   }
 
