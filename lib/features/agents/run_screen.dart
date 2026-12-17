@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:printing/printing.dart';
 import 'package:shadcn_flutter/shadcn_flutter.dart';
 
 import '../../app/app_colors.dart';
@@ -18,6 +19,7 @@ import '../../shared/widgets/markdown_view.dart';
 import '../permissions/permission_banner.dart';
 import '../sessions/sessions_screen.dart' show sessionTimeAgo;
 import 'agents_provider.dart';
+import 'run_report_pdf.dart';
 
 const _refreshEvents = {
   'experimental.job.updated',
@@ -45,6 +47,7 @@ class _RunScreenState extends ConsumerState<RunScreen> {
   final _debouncer = Debouncer(delay: const Duration(milliseconds: 400));
   Timer? _poll;
   bool _stopping = false;
+  bool _exporting = false;
 
   @override
   void initState() {
@@ -96,6 +99,41 @@ class _RunScreenState extends ConsumerState<RunScreen> {
     } finally {
       if (mounted) setState(() => _stopping = false);
       _refresh();
+    }
+  }
+
+  Future<void> _exportPdf(RunOverview overview) async {
+    if (_exporting) return;
+    Haptics.selection();
+    setState(() => _exporting = true);
+    try {
+      String? prompt;
+      try {
+        prompt = await ref
+            .read(opencodeClientProvider)
+            ?.firstUserText(widget.sessionId);
+      } on OpencodeApiException {
+        prompt = null;
+      }
+      final now = DateTime.now();
+      final bytes = await buildRunReportPdf(
+        overview: overview,
+        generatedAt: now,
+        prompt: prompt,
+      );
+      await Printing.sharePdf(
+        bytes: bytes,
+        filename: runReportFileName(overview, now),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      showAppToast(
+        context,
+        title: 'Could not export the report',
+        description: '$e',
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -202,7 +240,23 @@ class _RunScreenState extends ConsumerState<RunScreen> {
                   else
                     _TaskList(tasks: overview.tasks, onCancel: _cancelTask),
                   const Gap(24),
-                  const Text('Final report').semiBold,
+                  Row(
+                    children: [
+                      Expanded(child: const Text('Final report').semiBold),
+                      if (!overview.active &&
+                          (overview.report ?? '').isNotEmpty)
+                        OutlineButton(
+                          size: ButtonSize.small,
+                          onPressed: _exporting
+                              ? null
+                              : () => _exportPdf(overview),
+                          leading: const Icon(LucideIcons.fileDown, size: 14),
+                          child: Text(
+                            _exporting ? 'Exporting...' : 'Export PDF',
+                          ),
+                        ),
+                    ],
+                  ),
                   const Gap(10),
                   if (overview.active)
                     const Text(
@@ -363,11 +417,12 @@ class _TaskRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final (statusLabel, color) = switch (task.status) {
-      'running' => ('Running', scheme.primary),
-      'completed' => ('Done', AppColors.success),
-      'cancelled' => ('Stopped', scheme.mutedForeground),
-      _ => ('Failed', AppColors.danger),
+    final statusLabel = runTaskStatusLabel(task.status);
+    final color = switch (task.status) {
+      'running' => scheme.primary,
+      'completed' => AppColors.success,
+      'cancelled' => scheme.mutedForeground,
+      _ => AppColors.danger,
     };
     final meta = [
       statusLabel,

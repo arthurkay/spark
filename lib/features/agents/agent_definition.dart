@@ -173,21 +173,37 @@ Rules:
 
 Report: findings ordered by severity, each with affected target, evidence, how to reproduce and a recommended fix. Then list what you tested with no finding, and what you could not test.''';
 
+const _scopeHeading =
+    'Authorized scope (do not act outside it, and pass it to every subagent '
+    'unchanged):';
+
+const _howToRun =
+    'How to run this: split the work into independent parts, start a '
+    'subagent for each part in the same step so they run in parallel, wait '
+    'for all of them to finish, then reply once with a single consolidated '
+    'report covering every part, including any that failed.';
+
 String buildRunPrompt({required String task, String scope = ''}) {
   final b = StringBuffer(task.trim());
   if (scope.trim().isNotEmpty) {
     b
-      ..write('\n\nAuthorized scope (do not act outside it, and pass it to ')
-      ..write('every subagent unchanged):\n')
+      ..write('\n\n$_scopeHeading\n')
       ..write(scope.trim());
   }
-  b.write(
-    '\n\nHow to run this: split the work into independent parts, start a '
-    'subagent for each part in the same step so they run in parallel, wait '
-    'for all of them to finish, then reply once with a single consolidated '
-    'report covering every part, including any that failed.',
-  );
+  b.write('\n\n$_howToRun');
   return b.toString();
+}
+
+({String task, String scope}) parseRunPrompt(String prompt) {
+  var text = prompt.trim();
+  final how = text.lastIndexOf(_howToRun);
+  if (how >= 0) text = text.substring(0, how).trim();
+  final at = text.lastIndexOf(_scopeHeading);
+  if (at < 0) return (task: text, scope: '');
+  return (
+    task: text.substring(0, at).trim(),
+    scope: text.substring(at + _scopeHeading.length).trim(),
+  );
 }
 
 String runTitle(String task) {

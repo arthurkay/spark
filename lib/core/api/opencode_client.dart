@@ -394,6 +394,22 @@ class OpencodeClient {
     }
   }
 
+  Future<String?> firstUserText(String sessionId) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        Endpoints.messages(sessionId),
+        queryParameters: {'type': 'user', 'order': 'asc', 'limit': '1'},
+      );
+      for (final m in _dataList(res.data)) {
+        final text = m['text'];
+        if (text is String && text.trim().isNotEmpty) return text;
+      }
+      return null;
+    } on DioException catch (e) {
+      _rethrow(e);
+    }
+  }
+
   Future<void> setSessionModel(String sessionId, ModelSelection model) async {
     try {
       await _dio.post<dynamic>(

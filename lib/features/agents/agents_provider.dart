@@ -111,6 +111,13 @@ class RunTask {
   bool get isFailed => status == 'error' || status == 'cancelled';
 }
 
+String runTaskStatusLabel(String status) => switch (status) {
+  'running' => 'Running',
+  'completed' => 'Done',
+  'cancelled' => 'Stopped',
+  _ => 'Failed',
+};
+
 class RunOverview {
   const RunOverview({
     required this.lead,
@@ -205,7 +212,7 @@ final runOverviewProvider = FutureProvider.family<RunOverview, String>((
   final tasks = buildRunTasks(children: children, jobs: jobs, active: active);
   String? report;
   if (!running) {
-    final page = await client.listMessages(sessionId, limit: 8);
+    final page = await client.listMessages(sessionId, limit: 40);
     for (final message in page.messages.reversed) {
       if (message.info.role != 'assistant') continue;
       final text = message.parts
