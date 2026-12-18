@@ -1238,7 +1238,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       sending: chrome.sending,
                       working: working,
                       aborting: controller.aborting,
-                      error: chrome.error,
+                      error: chrome.errorShownInline ? null : chrome.error,
                       errorType: chrome.errorType,
                       statusCode: chrome.statusCode,
                       retryMessage: chrome.retryMessage,

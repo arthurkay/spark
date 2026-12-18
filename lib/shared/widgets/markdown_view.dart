@@ -1,13 +1,16 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:markdown/markdown.dart' as md;
-import 'package:shadcn_flutter/shadcn_flutter.dart' show LucideIcons, Theme;
+import 'package:shadcn_flutter/shadcn_flutter.dart'
+    show ColorScheme, LucideIcons, Theme;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data_uri_cache.dart';
 import 'code_highlight_view.dart';
 import 'code_viewer_sheet.dart';
+import '../../app/app_colors.dart';
 import '../../app/motion.dart';
 
 /// A fresh Document per parse.
@@ -16,6 +19,7 @@ import '../../app/motion.dart';
 /// single shared instance leaked references between unrelated messages.
 md.Document _newMarkdownDoc() => md.Document(
   extensionSet: md.ExtensionSet.gitHubFlavored,
+  blockSyntaxes: const [md.AlertBlockSyntax()],
   encodeHtml: false,
 );
 
@@ -27,12 +31,16 @@ class MarkdownView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
     final baseStyle = textStyle ?? const TextStyle(fontSize: 15, height: 1.6);
     final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     final styleKey =
         '${baseStyle.fontSize}|${baseStyle.height}|${baseStyle.fontFamily}';
-    final cacheKey = '$isDark|$styleKey|$devicePixelRatio|$data';
+    final colors = theme.colorScheme;
+    final cacheKey =
+        '$isDark|${colors.border.toARGB32()}|${colors.primary.toARGB32()}|'
+        '$styleKey|$devicePixelRatio|$data';
     final cached = _renderCache.remove(cacheKey);
     if (cached != null) {
       _renderCache[cacheKey] = cached;
@@ -43,6 +51,7 @@ class MarkdownView extends StatelessWidget {
     }
     final renderer = _MarkdownRenderer(
       isDark: isDark,
+      colors: colors,
       baseStyle: baseStyle,
       devicePixelRatio: devicePixelRatio,
     );
@@ -77,17 +86,119 @@ List<md.Node> _parse(String data) {
   return nodes;
 }
 
+final _fence = RegExp(r'^ {0,3}(`{3,}|~{3,})');
+
+/// Splits a reply that is still streaming into the blocks that are finished
+/// and the one still being written.
+///
+/// A block is finished once a blank line follows it, outside any code fence.
+/// An open fence and everything after it is never finished. The finished part
+/// can be rendered as Markdown while the rest stays plain text; because it
+/// only grows at block boundaries, its parse and render stay cached between
+/// streamed tokens.
+({String done, String tail}) splitStreamingMarkdown(String text) {
+  final lines = text.split('\n');
+  var offset = 0;
+  var lastBoundary = 0;
+  String? openFence;
+  var openFenceStart = 0;
+  for (final line in lines) {
+    final fence = _fence.firstMatch(line)?.group(1);
+    if (openFence == null) {
+      if (fence != null) {
+        openFence = fence;
+        openFenceStart = offset;
+      } else if (line.trim().isEmpty) {
+        lastBoundary = offset;
+      }
+    } else if (fence != null &&
+        fence[0] == openFence[0] &&
+        fence.length >= openFence.length &&
+        line.trim() == fence) {
+      openFence = null;
+    }
+    offset += line.length + 1;
+  }
+  final cut = openFence != null ? openFenceStart : lastBoundary;
+  return (
+    done: text.substring(0, cut).trimRight(),
+    tail: text.substring(cut).trim(),
+  );
+}
+
+/// Widest a table column grows before its text wraps.
+const _maxCellWidth = 280.0;
+
+const _htmlTags = {
+  'b',
+  'i',
+  'u',
+  'em',
+  'strong',
+  'kbd',
+  'sub',
+  'sup',
+  'small',
+  'mark',
+  'span',
+  'div',
+  'p',
+  'details',
+  'summary',
+  'code',
+  'del',
+  's',
+  'ins',
+  'center',
+  'font',
+  'abbr',
+  'cite',
+  'q',
+  'var',
+  'samp',
+  'tt',
+  'big',
+};
+
+final _htmlBreak = RegExp(r'<br\s*/?>', caseSensitive: false);
+final _htmlTag = RegExp(r'</?([a-zA-Z][a-zA-Z0-9]*)(\s[^<>]*)?/?>');
+
+/// [text] with the HTML tags models write into Markdown taken out: `<br>`
+/// becomes a line break, and formatting tags (`<kbd>`, `<details>`,
+/// `<sub>`...) are dropped, keeping their text. Anything that only looks like
+/// a tag, such as `Vec<String>`, is left alone.
+@visibleForTesting
+String stripHtmlTags(String text) {
+  if (!text.contains('<')) return text;
+  return text
+      .replaceAll(_htmlBreak, '\n')
+      .replaceAllMapped(
+        _htmlTag,
+        (m) => _htmlTags.contains(m.group(1)!.toLowerCase()) ? '' : m.group(0)!,
+      );
+}
+
 /// Inline markdown images render at a fixed logical width.
 const _mdImageWidth = 300.0;
 
 class _MarkdownRenderer {
   _MarkdownRenderer({
     required this.isDark,
+    required this.colors,
     required this.baseStyle,
     required this.devicePixelRatio,
   });
 
   final bool isDark;
+  final ColorScheme colors;
+
+  Color get _rule => colors.border;
+  Color get _subtle =>
+      isDark ? const Color(0xff27272a) : const Color(0xfff4f4f5);
+  Color get _link => isDark ? AppColors.info : const Color(0xff0284c7);
+
+  /// How deep the list being rendered is nested, for its bullet style.
+  int _listDepth = 0;
   final TextStyle baseStyle;
   final double devicePixelRatio;
 
@@ -105,7 +216,10 @@ class _MarkdownRenderer {
   }
 
   Widget? _visit(md.Node node) {
-    if (node is md.Text) return _text(node.textContent, baseStyle);
+    if (node is md.Text) {
+      final text = stripHtmlTags(node.textContent).trim();
+      return text.isEmpty ? null : _text(text, baseStyle);
+    }
     if (node is! md.Element) return null;
     return _visitElement(node);
   }
@@ -116,7 +230,7 @@ class _MarkdownRenderer {
         return _block(
           _spans(
             element,
-            baseStyle.copyWith(fontSize: 20, fontWeight: FontWeight.bold),
+            baseStyle.copyWith(fontSize: 22, fontWeight: FontWeight.bold),
           ),
           top: 12,
           bottom: 6,
@@ -125,7 +239,7 @@ class _MarkdownRenderer {
         return _block(
           _spans(
             element,
-            baseStyle.copyWith(fontSize: 17, fontWeight: FontWeight.bold),
+            baseStyle.copyWith(fontSize: 19, fontWeight: FontWeight.bold),
           ),
           top: 10,
           bottom: 5,
@@ -134,7 +248,7 @@ class _MarkdownRenderer {
         return _block(
           _spans(
             element,
-            baseStyle.copyWith(fontSize: 15, fontWeight: FontWeight.bold),
+            baseStyle.copyWith(fontSize: 17, fontWeight: FontWeight.bold),
           ),
           top: 8,
           bottom: 4,
@@ -145,7 +259,10 @@ class _MarkdownRenderer {
         return _block(
           _spans(
             element,
-            baseStyle.copyWith(fontSize: 14, fontWeight: FontWeight.bold),
+            baseStyle.copyWith(
+              fontSize: baseStyle.fontSize,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           top: 8,
           bottom: 4,
@@ -157,14 +274,7 @@ class _MarkdownRenderer {
           Container(
             padding: const EdgeInsets.only(left: 12),
             decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(
-                  color: isDark
-                      ? const Color(0xff3f4451)
-                      : const Color(0xffe2e8f0),
-                  width: 3,
-                ),
-              ),
+              border: Border(left: BorderSide(color: _rule, width: 3)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -177,14 +287,7 @@ class _MarkdownRenderer {
           bottom: 4,
         );
       case 'hr':
-        return _block(
-          Container(
-            height: 1,
-            color: isDark ? const Color(0xff3f4451) : const Color(0xffe2e8f0),
-          ),
-          top: 8,
-          bottom: 8,
-        );
+        return _block(Container(height: 1, color: _rule), top: 8, bottom: 8);
       case 'pre':
         return _codeBlock(element);
       case 'ul':
@@ -195,6 +298,9 @@ class _MarkdownRenderer {
         return _block(_table(element), top: 6, bottom: 6);
       case 'img':
         return _image(element);
+      case 'div'
+          when (element.attributes['class'] ?? '').contains('markdown-alert'):
+        return _alert(element);
       default:
         final inner = element.children
             ?.map(_visit)
@@ -225,7 +331,7 @@ class _MarkdownRenderer {
 
   InlineSpan _inline(md.Node node, TextStyle style) {
     if (node is md.Text) {
-      return TextSpan(text: node.textContent, style: style);
+      return TextSpan(text: stripHtmlTags(node.textContent), style: style);
     }
     if (node is! md.Element) {
       return TextSpan(text: node.textContent, style: style);
@@ -260,21 +366,19 @@ class _MarkdownRenderer {
         );
       case 'a':
         final href = node.attributes['href'] ?? '';
-        return WidgetSpan(
-          child: GestureDetector(
-            onTap: () => _openLink(href),
-            child: Text.rich(
-              TextSpan(
-                children: children.map((c) => _inline(c, style)).toList(),
-                style: style.copyWith(
-                  color: isDark
-                      ? const Color(0xff7aa2f7)
-                      : const Color(0xff2563eb),
-                  decoration: TextDecoration.underline,
-                ),
-              ),
-            ),
-          ),
+        final linkStyle = style.copyWith(
+          color: _link,
+          decoration: TextDecoration.underline,
+          decorationColor: _link.withValues(alpha: 0.5),
+        );
+        final recognizer = TapGestureRecognizer()
+          ..onTap = () => _openLink(href);
+        return TextSpan(
+          style: linkStyle,
+          children: [
+            for (final c in children)
+              _withRecognizer(_inline(c, linkStyle), recognizer),
+          ],
         );
       case 'code':
         return TextSpan(
@@ -282,9 +386,7 @@ class _MarkdownRenderer {
           style: style.copyWith(
             fontFamily: CodeHighlightView.monoFamilies.first,
             fontFamilyFallback: CodeHighlightView.monoFamilies.skip(1).toList(),
-            backgroundColor: isDark
-                ? const Color(0xff2b303b)
-                : const Color(0xffeef1f5),
+            backgroundColor: _subtle,
             fontSize: (style.fontSize ?? 14) * 0.92,
           ),
         );
@@ -292,11 +394,27 @@ class _MarkdownRenderer {
         return TextSpan(text: '\n', style: style);
       case 'img':
         return TextSpan(text: node.attributes['alt'] ?? '');
+      case 'input':
+        return const TextSpan();
       default:
         return TextSpan(
           children: children.map((c) => _inline(c, style)).toList(),
         );
     }
+  }
+
+  /// [span] with taps going to [recognizer], so every piece of a link's text
+  /// (bold, code, plain) opens it while still wrapping like normal text.
+  InlineSpan _withRecognizer(InlineSpan span, GestureRecognizer recognizer) {
+    if (span is! TextSpan) return span;
+    return TextSpan(
+      text: span.text,
+      style: span.style,
+      recognizer: recognizer,
+      children: span.children
+          ?.map((c) => _withRecognizer(c, recognizer))
+          .toList(),
+    );
   }
 
   TextStyle _bold(TextStyle style) =>
@@ -309,7 +427,7 @@ class _MarkdownRenderer {
     if (child is md.Element && child.tag == 'code') {
       code = child.textContent;
       final cls = child.attributes['class'] ?? '';
-      final match = RegExp(r'language-(\w+)').firstMatch(cls);
+      final match = RegExp(r'language-(\S+)').firstMatch(cls);
       if (match != null) language = match.group(1);
     }
     final cleaned = code.replaceAll(RegExp(r'\n$'), '');
@@ -361,10 +479,29 @@ class _MarkdownRenderer {
   Widget _list(md.Element element, bool ordered) {
     final items = element.children ?? [];
     final widgets = <Widget>[];
-    var index = 1;
+    var index = int.tryParse(element.attributes['start'] ?? '') ?? 1;
+    final lastNumber = index + items.length - 1;
+    final markerWidth = ordered ? 12.0 + 8.0 * '$lastNumber'.length : 20.0;
+    final bullet = const ['•', '◦', '▪'][_listDepth % 3];
+    _listDepth++;
     for (final item in items) {
       if (item is! md.Element || item.tag != 'li') continue;
-      final marker = ordered ? '$index.' : '•';
+      final checkbox = _taskCheckbox(item);
+      final Widget marker = checkbox != null
+          ? Padding(
+              padding: EdgeInsets.only(
+                top:
+                    ((baseStyle.fontSize ?? 15) * (baseStyle.height ?? 1.4) -
+                        16) /
+                    2,
+              ),
+              child: Icon(
+                checkbox ? LucideIcons.squareCheck : LucideIcons.square,
+                size: 16,
+                color: checkbox ? _link : colors.mutedForeground,
+              ),
+            )
+          : Text(ordered ? '$index.' : bullet, style: baseStyle);
       index++;
       final content = _listItemContent(item);
       widgets.add(
@@ -373,7 +510,10 @@ class _MarkdownRenderer {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(width: 22, child: Text(marker, style: baseStyle)),
+              SizedBox(
+                width: checkbox != null ? 24 : markerWidth,
+                child: marker,
+              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -385,11 +525,84 @@ class _MarkdownRenderer {
         ),
       );
     }
+    _listDepth--;
     return _block(Column(children: widgets), top: 2, bottom: 2);
   }
 
+  /// A task-list item's state: true when ticked, false when not, null for an
+  /// ordinary item.
+  bool? _taskCheckbox(md.Element item) {
+    if (!(item.attributes['class'] ?? '').contains('task-list-item')) {
+      return null;
+    }
+    md.Element? find(List<md.Node>? nodes) {
+      for (final n in nodes ?? const <md.Node>[]) {
+        if (n is! md.Element) continue;
+        if (n.tag == 'input') return n;
+        if (n.tag == 'p') return find(n.children);
+      }
+      return null;
+    }
+
+    final input = find(item.children);
+    if (input == null) return null;
+    return input.attributes['checked'] == 'true';
+  }
+
+  /// A GitHub alert (`> [!NOTE]`, `> [!WARNING]`, ...): a tinted box with its
+  /// own icon and title.
+  Widget _alert(md.Element element) {
+    final type = RegExp(
+      r'markdown-alert-(\w+)',
+    ).firstMatch(element.attributes['class'] ?? '')?.group(1);
+    final (IconData icon, Color color) = switch (type) {
+      'tip' => (LucideIcons.lightbulb, AppColors.success),
+      'important' => (
+        LucideIcons.messageSquareWarning,
+        const Color(0xffa78bfa),
+      ),
+      'warning' => (LucideIcons.triangleAlert, AppColors.warning),
+      'caution' => (LucideIcons.octagonAlert, AppColors.danger),
+      _ => (LucideIcons.info, AppColors.info),
+    };
+    final children = element.children ?? const <md.Node>[];
+    final title = children.isNotEmpty ? children.first.textContent : '';
+    return _block(
+      Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.08),
+          border: Border(left: BorderSide(color: color, width: 3)),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 15, color: color),
+                const SizedBox(width: 6),
+                Text(
+                  title,
+                  style: baseStyle.copyWith(
+                    color: color,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            ...children.skip(1).map(_visit).whereType<Widget>(),
+          ],
+        ),
+      ),
+      top: 4,
+      bottom: 4,
+    );
+  }
+
   Widget _table(md.Element element) {
-    final rawRows = <({bool isHeader, List<String> textCells})>[];
+    final rawRows =
+        <({bool isHeader, List<String> textCells, List<md.Node?> cells})>[];
     for (final section in element.children ?? const <md.Node>[]) {
       if (section is! md.Element) continue;
       final isSectionHeader = section.tag == 'thead';
@@ -400,7 +613,11 @@ class _MarkdownRenderer {
           if (c is! md.Element) return '';
           return c.textContent.trim();
         }).toList();
-        rawRows.add((isHeader: isSectionHeader, textCells: textCells));
+        rawRows.add((
+          isHeader: isSectionHeader,
+          textCells: textCells,
+          cells: cells,
+        ));
       }
     }
     if (rawRows.isEmpty) return const SizedBox.shrink();
@@ -417,34 +634,56 @@ class _MarkdownRenderer {
         : headerRow.textCells.length;
 
     List<String> headerLabels = headerRow.textCells;
+    List<md.Node?> headerCells = headerRow.cells;
     if (headerLabels.length < bodyColumnCount && bodyColumnCount > 1) {
       headerLabels = _splitTransposedHeader(headerLabels, bodyColumnCount);
+      headerCells = List.filled(headerLabels.length, null);
     }
 
     final columnCount = headerLabels.length > bodyColumnCount
         ? headerLabels.length
         : bodyColumnCount;
 
-    Widget makeCell(String text, {bool isHeader = false, bool isBold = false}) {
+    Widget makeCell(String text, {md.Node? cell, bool isHeader = false}) {
       final style = baseStyle.copyWith(
         fontSize: 13,
-        fontWeight: isBold ? FontWeight.w600 : FontWeight.normal,
+        height: 1.4,
+        fontWeight: isHeader ? FontWeight.w600 : FontWeight.normal,
       );
+      final nodes = cell is md.Element ? cell.children : null;
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: Text(text, style: style, maxLines: 10),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _maxCellWidth),
+          child: nodes == null
+              ? Text(text, style: style)
+              : Text.rich(
+                  TextSpan(
+                    style: style,
+                    children: [for (final n in nodes) _inline(n, style)],
+                  ),
+                ),
+        ),
       );
     }
 
-    final headerWidgets = headerLabels
-        .map((t) => makeCell(t, isHeader: true))
-        .toList();
+    final headerWidgets = [
+      for (var i = 0; i < headerLabels.length; i++)
+        makeCell(
+          headerLabels[i],
+          cell: i < headerCells.length ? headerCells[i] : null,
+          isHeader: true,
+        ),
+    ];
     while (headerWidgets.length < columnCount) {
       headerWidgets.add(makeCell(''));
     }
 
     final dataRows = bodyRows.map((r) {
-      final cells = r.textCells.map((t) => makeCell(t)).toList();
+      final cells = [
+        for (var i = 0; i < r.textCells.length; i++)
+          makeCell(r.textCells[i], cell: r.cells[i]),
+      ];
       while (cells.length < columnCount) {
         cells.add(makeCell(''));
       }
@@ -458,21 +697,14 @@ class _MarkdownRenderer {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Table(
-            border: TableBorder.all(
-              color: isDark ? const Color(0xff3f4451) : const Color(0xffe2e8f0),
-              width: 1,
-            ),
+            border: TableBorder.all(color: _rule, width: 1),
             columnWidths: {
               for (var i = 0; i < columnCount; i++)
                 i: const IntrinsicColumnWidth(),
             },
             children: [
               TableRow(
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xff2b303b)
-                      : const Color(0xfff1f5f9),
-                ),
+                decoration: BoxDecoration(color: _subtle),
                 children: headerWidgets,
               ),
               for (final row in dataRows) TableRow(children: row),

@@ -287,6 +287,21 @@ MessageInfo? tailErrorInfo(List<MessageWithParts> messages) {
   return null;
 }
 
+/// Whether [error] is the failure the transcript already shows as an inline
+/// card on its last turn, so the composer need not repeat it.
+@visibleForTesting
+bool errorShownInline(
+  List<MessageWithParts> messages,
+  String? error,
+  String? errorType,
+) {
+  if (error == null) return false;
+  final tail = tailErrorInfo(messages);
+  if (tail == null || tail.role != 'assistant') return false;
+  return tail.errorMessage == error ||
+      (errorType != null && tail.errorName == errorType);
+}
+
 /// How a fresh [ChatController.load] should leave the error banner.
 ///
 /// Priority: a structured error on the tail turn beats everything (it is
@@ -1608,6 +1623,7 @@ typedef ChatChrome = ({
   String? error,
   String? errorType,
   int? statusCode,
+  bool errorShownInline,
   String? retryMessage,
   RetryAction? retryAction,
   int? retryNext,
@@ -1625,6 +1641,7 @@ ChatChrome chatChromeOf(ChatState s, {required bool initialLoadDone}) => (
   error: s.error,
   errorType: s.errorType,
   statusCode: s.statusCode,
+  errorShownInline: errorShownInline(s.messages, s.error, s.errorType),
   retryMessage: s.retryMessage,
   retryAction: s.retryAction,
   retryNext: s.retryNext,

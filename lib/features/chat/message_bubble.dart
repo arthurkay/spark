@@ -515,6 +515,20 @@ class MessageBubble extends StatelessWidget {
     );
   }
 
+  Widget _streamingText(BuildContext context, String text) {
+    final split = splitStreamingMarkdown(text);
+    if (split.done.isEmpty || !_markdownHint.hasMatch(split.done)) {
+      return _text(context, text);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MarkdownView(data: split.done),
+        if (split.tail.isNotEmpty) _text(context, split.tail),
+      ],
+    );
+  }
+
   Widget? _buildPart(BuildContext context, MessagePart part) {
     final streaming = message.info.timeCompleted == null;
     switch (part.type) {
@@ -522,10 +536,10 @@ class MessageBubble extends StatelessWidget {
         final text = part.text?.trim();
         if (text == null || text.isEmpty) return null;
         final isMarkdown = !streaming && _markdownHint.hasMatch(text);
-        // While streaming, text renders unformatted and then flips to full
-        // markdown (and syntax highlighting) the moment the message completes.
-        // Cross-fading that swap turns an abrupt one-frame hitch into an
-        // intentional-looking transition.
+        // While streaming, finished blocks render as markdown and only the
+        // block still being written stays plain (splitStreamingMarkdown), then
+        // the whole text flips to markdown the moment the message completes.
+        // Cross-fading that last swap hides what little still changes.
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 3),
           // The cross-fade hid the pixels of the plain→markdown swap but not
@@ -549,7 +563,9 @@ class MessageBubble extends StatelessWidget {
                   ? MarkdownView(key: const ValueKey('md'), data: text)
                   : KeyedSubtree(
                       key: const ValueKey('plain'),
-                      child: _text(context, text),
+                      child: streaming
+                          ? _streamingText(context, text)
+                          : _text(context, text),
                     ),
             ),
           ),
